@@ -27,7 +27,7 @@ flowchart LR
 ## 3. Responsibilities
 
 - Expose 37 tools (18 user, 5 vendor, 14 admin: 9 permission‑based + 5 role‑management). See [01-tools-catalog.md](01-tools-catalog.md).
-- Authenticate every HTTP request to `/mcp` as an **OAuth2 resource server** (same JWKS as every service). No or invalid JWT → `401` **before** any MCP processing.
+- Authenticate every HTTP request to `/mcp` as an **OAuth2 resource server** (same JWKS and issuer as the api-gateway, the only other component that validates tokens; the services behind the gateway validate none). No or invalid JWT → `401` **before** any MCP processing.
 - Carry the request's `Authorization`, `X-Chat-Message-Id` and `X-Correlation-Id` headers into the MCP **transport context**, and from there into `GatewayClient`.
 - **ToolGuard**: (1) per‑tool access check: `ToolAccessRules.requirementFor(tool)` (shared, `shopmcp-common`) against the **roles and permissions in the JWT** → tool error `TOOL_FORBIDDEN`, (2) destructive tools need `confirm: true` → tool error `CONFIRMATION_REQUIRED` (with a preview), (3) input validation → `VALIDATION_FAILED`.
 - Generate deterministic `Idempotency-Key`s for `checkout` / `pay_order` (UUIDv5) so LLM retries in one chat turn cannot double‑order or double‑charge.
@@ -65,11 +65,11 @@ flowchart LR
 
 | Target | How | Used for |
 |---|---|---|
-| api-gateway | `GatewayClient` (WebClient) → `${GATEWAY_URL}` (`http://localhost:8080`, or `lb://api-gateway` via Eureka) | Every tool. **Public `/api/v1/**` endpoints only**, with the caller's JWT. The full list per tool is in the catalog |
+| api-gateway | `GatewayClient` (WebClient) → `${GATEWAY_URL}` (`http://localhost:8080`, or `lb://api-gateway` via Eureka) | Every tool. **Public `/api/**` endpoints only**, with the caller's JWT. The full list per tool is in the catalog |
 | user-service JWKS | `GET /.well-known/jwks.json` (via `AUTH_JWKS_URI`) | JWT validation (resource server + `RequestContextExtractor`) |
 | discovery-server | Eureka client | Registration; resolving `lb://api-gateway` when configured |
 
-> **Never use the internal WebClient builder** from `shopmcp-common` (`InternalWebClientConfig`). It adds `X-Internal-Token` by default. mcp-server is an **external client** of the platform and must never hold or send the internal token. `GatewayClient` builds its own WebClient.
+> **Never use a service's internal WebClient factory** (`InternalWebClientFactory`). It forwards `X-User-Id` and is meant for calls on the private network. mcp-server is an **external client** of the platform: it calls only the public gateway with the user's JWT, and the gateway strips any `X-User-*` header it would send. There is no internal token in this build. `GatewayClient` builds its own WebClient.
 
 ### 5.2 Who calls it
 
@@ -205,11 +205,10 @@ None.
 
 ## 9. Testing with other MCP hosts
 
-Get a token first (15‑minute lifetime):
+Get a token first (a Firebase ID token, 60‑minute lifetime). There is no JSON sign‑in endpoint: use the OAuth2 PKCE flow, e.g. the `signin` shell function of [local setup §7](../14-deployment/01-local-setup.md#7-smoke-test-end-to-end) for a verified email/password account, or Swagger UI's **Authorize** (Google) and copy the token:
 
 ```bash
-TOKEN=$(curl -s -X POST http://localhost:8080/api/v1/auth/signin -H 'Content-Type: application/json' \
-  -d '{"email":"asha@example.com","password":"Asha@12345"}' | jq -r .accessToken)
+TOKEN=$(signin "$ASHA_EMAIL" "Asha@2026")
 ```
 
 | Host | How to connect |

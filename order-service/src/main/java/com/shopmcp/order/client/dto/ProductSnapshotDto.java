@@ -1,0 +1,7 @@
+package com.shopmcp.order.client.dto;
+
+import java.math.BigDecimal;
+
+public record ProductSnapshotDto(String id, String vendorId, String sku, String name, BigDecimal price,
+                                 String currency, String status, boolean purchasable, String primaryImageUrl) {
+}

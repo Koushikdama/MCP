@@ -1,9 +1,9 @@
 # 09 — Order Service: API Endpoints
 
-Legend: 🌐 public · 👤 USER (any signed-in user) · 🏪 VENDOR · 🔑 `perm` = requires that permission (ADMIN or any role holding it) · **(own)** = ownership enforced in SQL.
+Legend: 🛂 `rule-id` = gateway rule in `shopmcp.gateway.access` that admits the call (any-of permissions) · **(own)** = ownership enforced in order-service · **(scoped)** = the forwarded permissions widen the result beyond the caller's own orders.
 All errors use RFC 9457 Problem Details with a stable `code` ([error registry](../01-cross-cutting/05-error-codes.md)).
 
-> **Admin access is permission-based.** Admin endpoints check a permission with `@PreAuthorize("hasAuthority('<permission>')")`, never a role name. System `ADMIN` holds every permission; custom roles hold a subset (e.g. `SUPPORT_AGENT` has `orders:read` only, `ORDER_MANAGER` has `orders:read` + `orders:manage`). See [07-roles-and-permissions.md](../01-cross-cutting/07-roles-and-permissions.md) (catalog §3, enforcement §7.2).
+> **Access is decided by the gateway; order-service only scopes.** There are no role-named routes (`/api/admin/**`, `/api/vendor/**`): orders live under `/api/orders` and order lines to ship under `/api/fulfilments`. The gateway matches method + path against its rule table and admits the call if the caller holds any of the rule's permissions (`USER` gets the own-scope ids such as `orders:read:own`; `ADMIN` gets the delegable ones such as `orders:read`, `orders:manage`; custom roles get theirs from the token). It then strips any client-sent `X-User-*` headers and forwards the caller as `X-User-Id`, `X-User-Email`, `X-User-Name`, `X-User-Roles` and `X-User-Permissions`. Order-service validates no token and has no method-level security and no role checks; it reads `X-User-Permissions` (only together with `X-User-Id`; without a user the permissions are ignored) to choose the scope: `orders:read` → all orders (and every shop's fulfilments) with the full view, `orders:manage` → cancel any order. Without them the caller works on their own orders, and on the fulfilments of their own shop. See [07-roles-and-permissions.md](../01-cross-cutting/07-roles-and-permissions.md).
 
 ## 0. Overview
 
@@ -11,25 +11,26 @@ All errors use RFC 9457 Problem Details with a stable `code` ([error registry](.
 
 | # | Method | Path | Access | Description |
 |---|---|---|---|---|
-| 1 | POST | `/api/v1/orders/checkout` | 👤 | Create an order from the cart, reserve stock (`Idempotency-Key` required) |
-| 2 | POST | `/api/v1/orders/{orderId}/pay` | 👤 (own) | Pay for an order (`Idempotency-Key` required) |
-| 3 | GET | `/api/v1/orders` | 👤 (own) | List my orders (summary) |
-| 4 | GET | `/api/v1/orders/{orderId}` | 👤 (own) | Order detail: items, address, history, payment summary |
-| 5 | POST | `/api/v1/orders/{orderId}/cancel` | 👤 (own) | Cancel my order (release stock, or refund + return stock) |
-| 6 | GET | `/api/v1/vendor/orders` | 🏪 | Orders that contain my items (only my items shown) |
-| 7 | GET | `/api/v1/vendor/orders/{orderId}` | 🏪 (own items) | One order, scoped to my items |
-| 8 | POST | `/api/v1/vendor/orders/{orderId}/items/{itemId}/ship` | 🏪 (own item) | Ship one of my items |
-| 9 | GET | `/api/v1/admin/orders` | 🔑 `orders:read` | Search all orders |
-| 10 | GET | `/api/v1/admin/orders/{orderId}` | 🔑 `orders:read` | Full order detail incl. history |
-| 11 | POST | `/api/v1/admin/orders/{orderId}/deliver` | 🔑 `orders:manage` | Mark a shipped order delivered |
-| 12 | POST | `/api/v1/admin/orders/{orderId}/cancel` | 🔑 `orders:manage` | Cancel any order (reason required) |
-| — | — | `/internal/v1/**` | — | **None.** Order-service exposes no internal endpoints |
+| 1 | POST | `/api/orders/checkout` | 🛂 `orders-place` | Create an order from the cart, reserve stock (`Idempotency-Key` required) |
+| 2 | POST | `/api/orders/{orderId}/pay` | 🛂 `orders-place` (own) | Pay for an order (`Idempotency-Key` required) |
+| 3 | GET | `/api/orders` | 🛂 `orders-read` (scoped) | `orders:read`: search all orders (status, user, vendor, date range). Otherwise: my orders |
+| 4 | GET | `/api/orders/{orderId}` | 🛂 `orders-read` (scoped) | Order detail: items, address, history, payment summary. `orders:read` adds `userId`, `reservationId`, `changedBy` |
+| 5 | POST | `/api/orders/{orderId}/cancel` | 🛂 `orders-cancel` (scoped) | `orders:manage`: cancel any order (reason required). Otherwise: cancel my order |
+| 6 | GET | `/api/fulfilments` | 🛂 `fulfilments-read` (scoped) | `orders:read`: order lines of every shop (vendor, order, status, date filters) with the buyer. Otherwise: lines of my own shop |
+| 7 | GET | `/api/fulfilments/{fulfilmentId}` | 🛂 `fulfilments-read` (scoped) | One order line; another shop's line → 404 without `orders:read` |
+| 8 | POST | `/api/fulfilments/{fulfilmentId}/ship` | 🛂 `fulfilments-ship` (own) | Ship one line of my own shop |
+| 9 | POST | `/api/orders/{orderId}/deliver` | 🛂 `orders-deliver` | Mark a shipped order delivered |
+| — | — | `/internal/**` | — | **None.** Order-service exposes no internal endpoints; `/internal/**` is excluded from OpenAPI (`springdoc.paths-to-exclude`) |
 
 ### 0.2 Common request headers
 
 | Header | Required | Notes |
 |---|---|---|
-| `Authorization: Bearer <jwt>` | yes (all endpoints) | Validated against JWKS. `sub` = userId, `roles` → authorities |
+| `Authorization: Bearer <Firebase ID token>` | yes (client → gateway) | Validated by the gateway only (signature, expiry, session check, rule table). Order-service never reads it |
+| `X-User-Id` | set by the gateway | Token `sub` = userId. Missing → `401 UNAUTHORIZED` from order-service |
+| `X-User-Email`, `X-User-Name` | set by the gateway | URL-encoded UTF-8; omitted if the token has none |
+| `X-User-Roles` | set by the gateway | Comma-joined roles; become `ROLE_<role>` authorities. No role checks in order-service |
+| `X-User-Permissions` | set by the gateway | Comma-joined effective permissions (`ADMIN` already expanded), e.g. `orders:read:own,orders:cancel:own` or `orders:read,orders:manage`. Ignored without `X-User-Id`. Clients cannot widen their scope by sending it: the gateway strips client-sent `X-User-*` headers |
 | `Content-Type: application/json` | on requests with a body | |
 | `X-Correlation-Id` | no | Generated by the gateway if absent; echoed on every response |
 | `Idempotency-Key` | **#1 and #2 only** | UUID v4. Missing → `400 IDEMPOTENCY_KEY_MISSING`; not a UUID → `400 VALIDATION_FAILED` |
@@ -69,8 +70,8 @@ Checkout and pay both run through `IdempotencyService`:
 |---|---|---|
 | 400 | `MALFORMED_REQUEST` | Unreadable JSON, wrong types |
 | 400 | `VALIDATION_FAILED` | Bean Validation failure, bad UUID in path or query, `size > 100`, unknown sort field |
-| 401 | `UNAUTHORIZED` / `TOKEN_EXPIRED` | Missing, invalid or expired JWT |
-| 403 | `FORBIDDEN` | Role / permission missing (`/vendor/**` without `VENDOR`; `/admin/**` when the caller lacks the endpoint's permission, e.g. `orders:manage`) |
+| 401 | `UNAUTHORIZED` | From order-service: no `X-User-Id`. The gateway also returns `UNAUTHORIZED` / `TOKEN_EXPIRED` for a missing, invalid, expired or revoked token before the request reaches order-service |
+| 403 | `FORBIDDEN` | Returned by the **gateway** when the caller holds none of the matching rule's permissions (e.g. gateway rule `orders-deliver` without `orders:manage`, gateway rule `fulfilments-ship` without `store:manage`). Order-service itself does not return it |
 | 429 | `RATE_LIMITED` | Gateway rate limit |
 | 500 | `INTERNAL_ERROR` | Unexpected failure (details only in logs) |
 | 503 | `DOWNSTREAM_UNAVAILABLE` | A required downstream is down / circuit open (`Retry-After: 5`) |
@@ -85,8 +86,9 @@ Checkout and pay both run through `IdempotencyService`:
 | Order | `7c9e6679-7425-40de-944b-e07fc1f90ae7` / `ORD-20261014-7KQ2M9` |
 | Item 1 (Acme Audio) | `a1b2c3d4-0001-4e5f-8a9b-0c1d2e3f4a51`, boAt Airdopes 141, ₹1,299 × 1 |
 | Item 2 (Kitchen Kart) | `a1b2c3d4-0002-4e5f-8a9b-0c1d2e3f4a52`, Milton Thermosteel Flask 1000 ml, ₹674 × 2 |
-| Vendor Acme Audio (`$VENDOR_TOKEN`) | vendorId `5d1e2f3a-4b5c-4d6e-8f70-819203a4b5c6`, its user `c2d3e4f5-6a7b-4c8d-9e0f-a1b2c3d4e5f6` |
-| Admin (`$ADMIN_TOKEN`) | userId `d4e5f6a7-8b9c-4d0e-9f1a-2b3c4d5e6f70` |
+| Shop Acme Audio (`$VENDOR_TOKEN`) | vendorId `5d1e2f3a-4b5c-4d6e-8f70-819203a4b5c6`, its owner `c2d3e4f5-6a7b-4c8d-9e0f-a1b2c3d4e5f6`; gateway forwards `store:manage` |
+| Admin (`$ADMIN_TOKEN`) | userId `d4e5f6a7-8b9c-4d0e-9f1a-2b3c4d5e6f70`; gateway forwards `orders:read`, `orders:manage` (and the other delegable permissions) |
+| Support agent (`$SUPPORT_TOKEN`) | custom role `SUPPORT_AGENT`; gateway forwards `orders:read` but not `orders:manage` |
 
 ---
 
@@ -96,16 +98,16 @@ Checkout and pay both run through `IdempotencyService`:
 
 | | |
 |---|---|
-| Method & path | `POST /api/v1/orders/checkout` |
-| Via gateway | `http://localhost:8080/api/v1/orders/checkout` |
-| Access | 👤 any signed-in user. The cart and address are always the caller's (userId from JWT) |
+| Method & path | `POST /api/orders/checkout` |
+| Via gateway | `http://localhost:8080/api/orders/checkout` |
+| Access | 🛂 gateway rule `orders-place` (`orders:place:own`). The cart and address are always the caller's (userId from `X-User-Id`) |
 | Idempotent | **Yes** — `Idempotency-Key` header, scope `CHECKOUT`, 24 h (see §0.3) |
 
 **Request headers**
 
 | Header | Required | Example |
 |---|---|---|
-| `Authorization` | yes | `Bearer eyJhbGciOiJSUzI1NiIs…` |
+| `Authorization` | yes (to the gateway) | `Bearer eyJhbGciOiJSUzI1NiIs…`; reaches order-service as `X-User-*` headers |
 | `Idempotency-Key` | yes | `1c8e5a2f-3b4d-4e6f-9a0b-7c8d9e0f1a2b` |
 | `Content-Type` | yes | `application/json` |
 
@@ -127,21 +129,21 @@ Checkout and pay both run through `IdempotencyService`:
 
 **Processing flow**
 
-1. Validate header and body. Resolve `CurrentUser` from the JWT.
+1. Validate header and body. Resolve `CurrentUser` from the gateway's `X-User-*` headers.
 2. **Idempotency claim** (`CHECKOUT`, hash of path + body). Replay / `422` / `409 IN_PROGRESS` per §0.3.
-3. `GET /internal/v1/carts/{userId}`. No items → abandon claim, `409 CART_EMPTY`.
+3. `GET /internal/carts/{userId}`. No items → abandon claim, `409 CART_EMPTY`.
 4. In parallel (`Mono.zip`):
-   - `GET /internal/v1/users/{userId}/addresses/{addressId}` → 404 → `404 ADDRESS_NOT_FOUND`.
-   - `POST /internal/v1/products/batch` with the cart's product ids (≤ 50, cart limit).
+   - `GET /internal/users/{userId}/addresses/{addressId}` → 404 → `404 ADDRESS_NOT_FOUND`.
+   - `POST /internal/products/batch` with the cart's product ids (≤ 50, cart limit).
 5. Any product **missing** from the batch response or with `purchasable = false` → `409 PRODUCT_NOT_PURCHASABLE` listing every offending product.
 6. Build the snapshot with **current** prices: per item `unitPrice = product.price`, `lineTotal = unitPrice × quantity`; `subtotal = Σ lineTotal`; `shippingFee = subtotal >= 499 ? 0.00 : 49.00`; `totalAmount = subtotal + shippingFee`; `itemCount = Σ quantity`. Generate `id` (UUID) and `orderNumber`.
 7. **Transaction:** insert `orders` (`PENDING_PAYMENT`, `expires_at = now + 15 min`) + `order_items` (`PENDING`) + history (`null → PENDING_PAYMENT`, `changed_by = userId`, `USER`). Order-number collision → regenerate, max 3 attempts.
-8. `POST /internal/v1/inventory/reservations {orderId, items, ttlMinutes: 15}`:
+8. `POST /internal/inventory/reservations {orderId, items, ttlMinutes: 15}`:
    - **201/200** → continue.
    - **409 `INSUFFICIENT_STOCK`** → transition order to `CANCELLED (OUT_OF_STOCK)` + history; abandon claim; return `409 INSUFFICIENT_STOCK` with `unavailableItems` (product names added from the snapshot).
    - **503 / timeout** → retry **once** (safe: reservations are idempotent by `orderId`). Still failing → `CANCELLED` (reason `NULL`, history reason `INVENTORY_UNAVAILABLE`), abandon claim, return `503`/`504`. If inventory actually created the reservation, its TTL sweeper expires it.
 9. Update the order: `reservation_id`, `expires_at = reservation.expiresAt`.
-10. `DELETE /internal/v1/carts/{userId}` — **best effort** (errors logged at WARN, ignored).
+10. `DELETE /internal/carts/{userId}` — **best effort** (errors logged at WARN, ignored).
 11. Notify `ORDER_PLACED` to the user (fire-and-forget).
 12. **Complete** the idempotency record with `201` + body + `resource_id = orderId`.
 13. Return `201 Created`.
@@ -149,7 +151,7 @@ Checkout and pay both run through `IdempotencyService`:
 **Success response** — `201 Created`
 
 ```
-Location: /api/v1/orders/7c9e6679-7425-40de-944b-e07fc1f90ae7
+Location: /api/orders/7c9e6679-7425-40de-944b-e07fc1f90ae7
 X-Correlation-Id: c0a8012e-7f3a-4c1e-9a7a-2b1d5f0c9e11
 ```
 
@@ -232,7 +234,7 @@ Example — insufficient stock:
   "title": "Insufficient stock",
   "status": 409,
   "detail": "Only 1 unit(s) of 'Milton Thermosteel Flask 1000 ml' are available.",
-  "instance": "/api/v1/orders/checkout",
+  "instance": "/api/orders/checkout",
   "code": "INSUFFICIENT_STOCK",
   "orderId": "7c9e6679-7425-40de-944b-e07fc1f90ae7",
   "unavailableItems": [
@@ -261,7 +263,7 @@ Example — product not purchasable:
 **curl example**
 
 ```bash
-curl -i -X POST http://localhost:8080/api/v1/orders/checkout \
+curl -i -X POST http://localhost:8080/api/orders/checkout \
   -H "Authorization: Bearer $TOKEN" \
   -H "Idempotency-Key: 1c8e5a2f-3b4d-4e6f-9a0b-7c8d9e0f1a2b" \
   -H "Content-Type: application/json" \
@@ -274,9 +276,9 @@ curl -i -X POST http://localhost:8080/api/v1/orders/checkout \
 
 | | |
 |---|---|
-| Method & path | `POST /api/v1/orders/{orderId}/pay` |
-| Via gateway | `http://localhost:8080/api/v1/orders/{orderId}/pay` |
-| Access | 👤 (own) — `findByIdAndUserId`; someone else's order → 404 |
+| Method & path | `POST /api/orders/{orderId}/pay` |
+| Via gateway | `http://localhost:8080/api/orders/{orderId}/pay` |
+| Access | 🛂 gateway rule `orders-place` (`orders:place:own`), (own) — `findByIdAndUserId`; someone else's order → 404 |
 | Idempotent | **Yes** — `Idempotency-Key`, scope `PAY`; the path (orderId) is part of the hash. Downstream key = `"pay:" + orderId + ":" + Idempotency-Key` |
 
 **Request headers** — `Authorization`, `Idempotency-Key` (UUID, **new for every payment attempt**), `Content-Type: application/json`.
@@ -310,7 +312,7 @@ curl -i -X POST http://localhost:8080/api/v1/orders/checkout \
 4. Status must be `PENDING_PAYMENT` or `PAYMENT_FAILED` → else `409 INVALID_ORDER_STATE`.
 5. If `now > expires_at` **and** `payment_status ≠ SUCCEEDED` → `409 ORDER_EXPIRED` (the expiry job will cancel it). (When an earlier attempt already captured money, skip this check and go straight to step 7 so the money is either committed or refunded.)
 6. **Acquire the payment lease** — `UPDATE orders SET payment_lock_until = now + 30 s, version = version + 1 WHERE id = ? AND user_id = ? AND status IN ('PENDING_PAYMENT','PAYMENT_FAILED') AND (payment_lock_until IS NULL OR payment_lock_until < now)`. 0 rows → `409 INVALID_ORDER_STATE` ("a payment for this order is already in progress"). This stops double charges from two tabs with different keys and keeps the expiry job and cancel away.
-7. `POST /internal/v1/payments {orderId, userId, amount: totalAmount, currency: "INR", method, cardToken, upiId, idempotencyKey: "pay:{orderId}:{key}"}` — **5 s timeout, no automatic retry**.
+7. `POST /internal/payments {orderId, userId, amount: totalAmount, currency: "INR", method, cardToken, upiId, idempotencyKey: "pay:{orderId}:{key}"}` — **5 s timeout, no automatic retry**.
 8. Branch on the result:
 
 | Payment result | Actions | Response | Idempotency |
@@ -374,7 +376,7 @@ Example — declined:
   "title": "Payment declined",
   "status": 402,
   "detail": "Your card was declined. Try another card or UPI before 10:30 UTC.",
-  "instance": "/api/v1/orders/7c9e6679-7425-40de-944b-e07fc1f90ae7/pay",
+  "instance": "/api/orders/7c9e6679-7425-40de-944b-e07fc1f90ae7/pay",
   "code": "PAYMENT_DECLINED",
   "paymentId": "b3c4d5e6-7f80-4a9b-8c1d-2e3f4a5b6c7d",
   "failureCode": "CARD_DECLINED",
@@ -387,7 +389,7 @@ Example — declined:
 **curl example**
 
 ```bash
-curl -i -X POST http://localhost:8080/api/v1/orders/7c9e6679-7425-40de-944b-e07fc1f90ae7/pay \
+curl -i -X POST http://localhost:8080/api/orders/7c9e6679-7425-40de-944b-e07fc1f90ae7/pay \
   -H "Authorization: Bearer $TOKEN" \
   -H "Idempotency-Key: 2d9f6b3a-4c5e-4f70-8b1c-8d9e0f1a2b3c" \
   -H "Content-Type: application/json" \
@@ -396,22 +398,26 @@ curl -i -X POST http://localhost:8080/api/v1/orders/7c9e6679-7425-40de-944b-e07f
 
 ---
 
-### 3. List my orders
+### 3. List orders
 
 | | |
 |---|---|
-| Method & path | `GET /api/v1/orders` |
-| Via gateway | `http://localhost:8080/api/v1/orders` |
-| Access | 👤 (own) — `WHERE user_id = :jwtSub` |
+| Method & path | `GET /api/orders` |
+| Via gateway | `http://localhost:8080/api/orders` |
+| Access | 🛂 gateway rule `orders-read` (`orders:read` or `orders:read:own`). **Scope:** `orders:read` → all orders; otherwise own orders only (`WHERE user_id = :callerId`) |
 | Idempotent | yes (read) |
 
-**Request headers** — `Authorization`.
+**Request headers** — `Authorization` to the gateway, which forwards `X-User-Id` and `X-User-Permissions`.
 
 **Query parameters**
 
 | Name | Type | Required | Default | Validation |
 |---|---|---|---|---|
 | `status` | `OrderStatus` | no | all | one of the 7 values |
+| `userId` | string | no | — | UUID. **Needs `orders:read`** |
+| `vendorId` | string | no | — | UUID. Orders containing ≥ 1 item of this vendor. **Needs `orders:read`** |
+| `from` | ISO-8601 instant | no | — | `created_at >= from`. **Needs `orders:read`** |
+| `to` | ISO-8601 instant | no | — | `created_at < to`; `from < to`. **Needs `orders:read`** |
 | `page` | int | no | 0 | ≥ 0 |
 | `size` | int | no | 20 | 1–100 |
 | `sort` | string | no | `createdAt,desc` | `createdAt` or `totalAmount`, `asc`/`desc` |
@@ -420,12 +426,12 @@ curl -i -X POST http://localhost:8080/api/v1/orders/7c9e6679-7425-40de-944b-e07f
 
 **Processing flow**
 
-1. Resolve userId from JWT; validate paging and sort whitelist.
-2. `Mono.zip(findByUserId[AndStatus](…, pageable).collectList(), countByUserId[AndStatus](…))`.
-3. One batch query `findByOrderIdIn(ids)` to pick each order's first item (name + image) for the summary.
-4. Map to `PageResponse<OrderSummaryResponse>`.
+1. Validate every parameter (enum, UUIDs, instants, `from < to`, paging, sort whitelist `createdAt → created_at`, `totalAmount → total_amount`), resolve the caller from `X-User-Id` and the forwarded `X-User-Permissions`.
+2. **With `orders:read`** (`OrderQueryService.search`): `OrderRepository.search(OrderSearchCriteria)` builds a parameterised query from the filters (`vendorId` matches orders containing that vendor's items), zipped with `countMatching`. Mapped with `OrderMapper.toFullSummary`.
+3. **Without `orders:read`** (`OrderQueryService.listForUser`): any of `userId`, `vendorId`, `from`, `to` → `400 VALIDATION_FAILED` on that field ("filter requires the orders:read permission"). Otherwise `Mono.zip(findByUser(userId, status, …), countByUser(…))`, mapped with `OrderMapper.toSummary`.
+4. Both views use the same `PageResponse<OrderSummaryResponse>`. The own view leaves `userId`, `cancellationReason` and `updatedAt` null, so they are omitted from the JSON (`non_null`).
 
-**Success response** — `200 OK`
+**Success response** — `200 OK`, own view (`$TOKEN`)
 
 ```json
 {
@@ -447,24 +453,42 @@ curl -i -X POST http://localhost:8080/api/v1/orders/7c9e6679-7425-40de-944b-e07f
 }
 ```
 
-**Error responses** — only the common ones (§0.4): `400 VALIDATION_FAILED` (bad `status`, `size`, `sort`), `401`.
+Full view (`$ADMIN_TOKEN` / `$SUPPORT_TOKEN`, `orders:read`) — the same fields plus:
 
-**curl example**
+```json
+{
+  "content": [
+    {
+      "id": "7c9e6679-7425-40de-944b-e07fc1f90ae7",
+      "userId": "3f2b8c1e-5d4a-4e7b-9a10-6c2d8e4f1a22",
+      "status": "PENDING_PAYMENT",
+      "updatedAt": "2026-10-14T10:15:30.400Z"
+    }
+  ]
+}
+```
+
+**Error responses** — `400 VALIDATION_FAILED` (bad `status`, UUID, dates, `size`, `sort`, or a staff-only filter without `orders:read`), `401`, `403 FORBIDDEN` (gateway: neither `orders:read` nor `orders:read:own`).
+
+**curl examples**
 
 ```bash
-curl -s "http://localhost:8080/api/v1/orders?status=CONFIRMED&page=0&size=10" \
+curl -s "http://localhost:8080/api/orders?status=CONFIRMED&page=0&size=10" \
   -H "Authorization: Bearer $TOKEN"
+
+curl -s "http://localhost:8080/api/orders?status=PENDING_PAYMENT&from=2026-10-14T00:00:00Z&to=2026-10-15T00:00:00Z&sort=totalAmount,desc" \
+  -H "Authorization: Bearer $ADMIN_TOKEN"
 ```
 
 ---
 
-### 4. Get my order
+### 4. Get an order
 
 | | |
 |---|---|
-| Method & path | `GET /api/v1/orders/{orderId}` |
-| Via gateway | `http://localhost:8080/api/v1/orders/{orderId}` |
-| Access | 👤 (own) — `findByIdAndUserId` |
+| Method & path | `GET /api/orders/{orderId}` |
+| Via gateway | `http://localhost:8080/api/orders/{orderId}` |
+| Access | 🛂 gateway rule `orders-read` (`orders:read` or `orders:read:own`). **Scope:** `orders:read` → any order (`OrderQueryService.getAny`); otherwise own only (`getForUser`) |
 | Idempotent | yes (read) |
 
 **Request headers** — `Authorization`.
@@ -475,11 +499,11 @@ curl -s "http://localhost:8080/api/v1/orders?status=CONFIRMED&page=0&size=10" \
 
 **Processing flow**
 
-1. `findByIdAndUserId(orderId, userId)` → empty → `404 ORDER_NOT_FOUND`.
-2. `Mono.zip(itemRepository.findByOrderId(id).collectList(), historyRepository.findByOrderIdOrderByCreatedAtAsc(id).collectList())`.
-3. Map to `OrderResponse`. `payment` comes from the stored `payment_id` + `payment_status` (no call to payment-service). Full payment details (brand, last 4) are at `GET /api/v1/payments?orderId=` on payment-service.
+1. **With `orders:read`:** `findById(orderId)`; **otherwise** `findById(orderId)` filtered by `user_id = :callerId`. Empty → `404 ORDER_NOT_FOUND` (someone else's order is never `403`).
+2. Load items and the full history.
+3. Map to `OrderResponse`: `OrderMapper.toFullResponse` with `orders:read` (adds `userId`, `reservationId`, `changedBy` in history), `OrderMapper.toResponse` otherwise (those fields null and omitted). `payment` comes from the stored `payment_id` + `payment_status` (no call to payment-service). Full payment details (brand, last 4) are at `GET /api/payments?orderId=` on payment-service.
 
-**Success response** — `200 OK` — full `OrderResponse` (example: order `PARTIALLY_SHIPPED`):
+**Success response** — `200 OK` — `OrderResponse`, own view (example: order `PARTIALLY_SHIPPED`):
 
 ```json
 {
@@ -512,36 +536,53 @@ curl -s "http://localhost:8080/api/v1/orders?status=CONFIRMED&page=0&size=10" \
 }
 ```
 
+Full view (`orders:read`) — the same document plus:
+
+```json
+{
+  "userId": "3f2b8c1e-5d4a-4e7b-9a10-6c2d8e4f1a22",
+  "reservationId": "0f8e7d6c-5b4a-4392-8170-6f5e4d3c2b1a",
+  "statusHistory": [
+    { "toStatus": "PENDING_PAYMENT", "reason": "Checkout", "changedBy": "3f2b8c1e-5d4a-4e7b-9a10-6c2d8e4f1a22", "changedByRole": "USER", "createdAt": "2026-10-14T10:15:30.123Z" },
+    { "fromStatus": "PENDING_PAYMENT", "toStatus": "CONFIRMED", "reason": "Payment SUCCEEDED (MOCK-8F3K2L)", "changedBy": "3f2b8c1e-5d4a-4e7b-9a10-6c2d8e4f1a22", "changedByRole": "USER", "createdAt": "2026-10-14T10:16:02.510Z" }
+  ]
+}
+```
+
 **Error responses**
 
 | Status | Code | When |
 |---|---|---|
 | 400 | `VALIDATION_FAILED` | `orderId` not a UUID |
-| 404 | `ORDER_NOT_FOUND` | Unknown, or another user's order |
+| 403 | `FORBIDDEN` | Gateway: neither `orders:read` nor `orders:read:own` |
+| 404 | `ORDER_NOT_FOUND` | Unknown, or (without `orders:read`) another user's order |
 
-**curl example**
+**curl examples**
 
 ```bash
-curl -s http://localhost:8080/api/v1/orders/7c9e6679-7425-40de-944b-e07fc1f90ae7 \
+curl -s http://localhost:8080/api/orders/7c9e6679-7425-40de-944b-e07fc1f90ae7 \
   -H "Authorization: Bearer $TOKEN"
+
+curl -s http://localhost:8080/api/orders/7c9e6679-7425-40de-944b-e07fc1f90ae7 \
+  -H "Authorization: Bearer $SUPPORT_TOKEN"
 ```
 
 ---
 
-### 5. Cancel my order
+### 5. Cancel an order
 
 | | |
 |---|---|
-| Method & path | `POST /api/v1/orders/{orderId}/cancel` |
-| Via gateway | `http://localhost:8080/api/v1/orders/{orderId}/cancel` |
-| Access | 👤 (own) |
+| Method & path | `POST /api/orders/{orderId}/cancel` |
+| Via gateway | `http://localhost:8080/api/orders/{orderId}/cancel` |
+| Access | 🛂 gateway rule `orders-cancel` (`orders:manage` or `orders:cancel:own`). **Scope:** `orders:manage` → any order (`OrderCancellationService.cancelAny`); otherwise own only (`cancelByUser`) |
 | Idempotent | Effectively yes: cancelling a `CANCELLED` order returns `409 INVALID_ORDER_STATE` with no side effects; downstream calls are idempotent (release by id, refund by `refund:{orderId}`, returns by `orderId+productId`) |
 
 **Request headers** — `Authorization`, `Content-Type: application/json` (body optional).
 
 **Path parameters** — `orderId` (UUID).
 
-**Request body** (optional)
+**Request body** — `CancelOrderRequest`, one record for both scopes
 
 ```json
 { "reason": "Ordered by mistake" }
@@ -549,11 +590,11 @@ curl -s http://localhost:8080/api/v1/orders/7c9e6679-7425-40de-944b-e07fc1f90ae7
 
 | Field | Type | Required | Rules |
 |---|---|---|---|
-| `reason` | string | no | ≤ 255. Stored in history; `cancellation_reason` is always `USER_REQUESTED` |
+| `reason` | string | own cancel: no (body optional, default `"Order cancelled by customer"`); with `orders:manage`: **yes** | ≤ 255 (Bean Validation). With `orders:manage` the service also requires it to be non-blank and ≥ 5 characters (`400 VALIDATION_FAILED`, field `reason`). Stored in history |
 
 **Processing flow**
 
-1. `findByIdAndUserId` → `404 ORDER_NOT_FOUND`.
+1. **With `orders:manage`:** validate `reason` (non-blank, 5–255), then `findById` (no ownership filter); `cancellation_reason = ADMIN_CANCELLED`, history `changed_by = callerUserId`, `changed_by_role = ADMIN`, response mapped with the full view. **Otherwise:** `findById` filtered by `user_id = :callerId` → `404 ORDER_NOT_FOUND`; `cancellation_reason = USER_REQUESTED`, `changed_by_role = USER`, own view. Both scopes then share the same state rules below.
 2. **Unpaid** (`PENDING_PAYMENT` / `PAYMENT_FAILED`):
    1. Pre-checks on the loaded row: payment lease held (`payment_lock_until > now`) → `409 INVALID_ORDER_STATE` ("payment in progress"); `payment_status = SUCCEEDED` (money captured, confirmation pending) → `409 INVALID_ORDER_STATE` ("payment is being finalised, try again shortly"; the pay retry or the expiry job resolves it).
    2. `POST …/reservations/{reservationId}/release` **first**:
@@ -563,14 +604,14 @@ curl -s http://localhost:8080/api/v1/orders/7c9e6679-7425-40de-944b-e07fc1f90ae7
    3. `cancelIfUnpaid`: `UPDATE orders SET status='CANCELLED', cancellation_reason='USER_REQUESTED', cancelled_at=now, version=version+1 WHERE id=? AND version=? AND status IN ('PENDING_PAYMENT','PAYMENT_FAILED') AND (payment_lock_until IS NULL OR payment_lock_until < now)` + items `CANCELLED` + history, one transaction. 0 rows → a `/pay` grabbed the lease in between; its commit will fail on the released reservation and it refunds + cancels the order itself → return `409 INVALID_ORDER_STATE`.
 3. **Confirmed, nothing shipped** (`CONFIRMED`, every item `PENDING` or already `CANCELLED`):
    1. **Lock items, tx:** bump order `version` (`WHERE version = ? AND status = 'CONFIRMED'`) and `UPDATE order_items SET fulfilment_status='CANCELLED' WHERE order_id=? AND fulfilment_status='PENDING'`. From now on a vendor's ship attempt finds no `PENDING` item and gets `409`. Lost race → reload → `409 INVALID_ORDER_STATE`.
-   2. `POST /internal/v1/payments/{paymentId}/refunds {amount: totalAmount, reason, idempotencyKey: "refund:{orderId}"}` — `reason` is mandatory at payment-service, so send the user's reason or the default `"Order cancelled by customer"` (admin: the admin's reason). Failure (503/504) → **compensate**: restore items `CANCELLED → PENDING`, return `503`/`504` (order stays `CONFIRMED`).
-   3. `POST /internal/v1/inventory/returns {orderId, items}` — every item with its full quantity (the reservation was `COMMITTED` at confirmation, which `/returns` requires). Replay-safe per `orderId+productId`, so a retried cancel can call it again. Retries (2) only on 503/timeout. `404 RESERVATION_NOT_FOUND`, `409 RESERVATION_NOT_ACTIVE` or `400 VALIDATION_FAILED`, or 503 after retries → log ERROR + `order_compensation_failures_total{step="stock_return"}` and continue (money is already back; stock is fixed manually by the vendor/admin).
-   4. **tx:** `CANCELLED (USER_REQUESTED)`, `cancelled_at`, `payment_status = REFUNDED`, history.
+   2. `POST /internal/payments/{paymentId}/refunds {amount: totalAmount, reason, idempotencyKey: "refund:{orderId}"}` — `reason` is mandatory at payment-service, so send the user's reason or the default `"Order cancelled by customer"` (with `orders:manage`: the caller's required reason). Failure (503/504) → **compensate**: restore items `CANCELLED → PENDING`, return `503`/`504` (order stays `CONFIRMED`).
+   3. `POST /internal/inventory/returns {orderId, items}` — every item with its full quantity (the reservation was `COMMITTED` at confirmation, which `/returns` requires). Replay-safe per `orderId+productId`, so a retried cancel can call it again. Retries (2) only on 503/timeout. `404 RESERVATION_NOT_FOUND`, `409 RESERVATION_NOT_ACTIVE` or `400 VALIDATION_FAILED`, or 503 after retries → log ERROR + `order_compensation_failures_total{step="stock_return"}` and continue (money is already back; stock is fixed manually by the vendor/admin).
+   4. **tx:** `CANCELLED (USER_REQUESTED or ADMIN_CANCELLED)`, `cancelled_at`, `payment_status = REFUNDED`, history.
 4. Any other status (`PARTIALLY_SHIPPED`, `SHIPPED`, `DELIVERED`, `CANCELLED`, or `CONFIRMED` with a shipped item) → `409 INVALID_ORDER_STATE`.
 5. Notify `ORDER_CANCELLED` to the user, and to each vendor if the order had been confirmed.
-6. Return `200` with the updated `OrderResponse`.
+6. Return `200` with the updated `OrderResponse` (own view, or full view with `orders:manage`).
 
-**Success response** — `200 OK`
+**Success response** — `200 OK` (own cancel; with `orders:manage` the body also carries `userId`, `reservationId`, `changedBy` and `"cancellationReason": "ADMIN_CANCELLED"`)
 
 ```json
 {
@@ -594,8 +635,9 @@ curl -s http://localhost:8080/api/v1/orders/7c9e6679-7425-40de-944b-e07fc1f90ae7
 
 | Status | Code | When |
 |---|---|---|
-| 400 | `VALIDATION_FAILED` | `reason` > 255, bad UUID |
-| 404 | `ORDER_NOT_FOUND` | Unknown / not own |
+| 400 | `VALIDATION_FAILED` | `reason` > 255, bad UUID; with `orders:manage`: `reason` missing, blank or shorter than 5 |
+| 403 | `FORBIDDEN` | Gateway: neither `orders:manage` nor `orders:cancel:own` |
+| 404 | `ORDER_NOT_FOUND` | Unknown, or (without `orders:manage`) not own |
 | 409 | `INVALID_ORDER_STATE` | Already shipped (fully or partly), delivered, cancelled, payment in progress or being finalised, reservation already committed (payment won the race), or concurrent change |
 | 503 | `DOWNSTREAM_UNAVAILABLE` | Release (unpaid) or refund (confirmed) failed — order unchanged, safe to retry |
 | 504 | `DOWNSTREAM_TIMEOUT` | Refund timed out (order unchanged, safe to retry — same refund key) |
@@ -603,162 +645,184 @@ curl -s http://localhost:8080/api/v1/orders/7c9e6679-7425-40de-944b-e07fc1f90ae7
 **curl example**
 
 ```bash
-curl -i -X POST http://localhost:8080/api/v1/orders/7c9e6679-7425-40de-944b-e07fc1f90ae7/cancel \
+curl -i -X POST http://localhost:8080/api/orders/7c9e6679-7425-40de-944b-e07fc1f90ae7/cancel \
   -H "Authorization: Bearer $TOKEN" \
   -H "Content-Type: application/json" \
   -d '{"reason":"Ordered by mistake"}'
+
+curl -i -X POST http://localhost:8080/api/orders/7c9e6679-7425-40de-944b-e07fc1f90ae7/cancel \
+  -H "Authorization: Bearer $ADMIN_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"reason":"Customer reported fraudulent use of their account"}'
 ```
 
 ---
 
-## Vendor endpoints
+## Fulfilment endpoints
 
-All vendor endpoints first call `VendorContextService.requireApprovedVendorId(jwt.sub)` → `GET /internal/v1/vendors/by-user/{userId}` (cached 60 s). `404 VENDOR_NOT_FOUND` or `status ≠ APPROVED` → **`403 VENDOR_NOT_ACTIVE`**. Every query then filters `order_items.vendor_id = :vendorId` and `orders.confirmed_at IS NOT NULL` (vendors never see unpaid orders).
+A **fulfilment** is one order line that a shop must ship. Its id is the order item id (UUID v4), so `fulfilmentId` = `items[].id` of `GET /api/orders/{orderId}`. Fulfilments exist only for paid orders (`confirmedAt` set). They are read from the Firestore `fulfilments` projection, which `OrderRepository` writes in the same transaction as the order ([01-entities §3a](01-entities-and-er-diagram.md#3a-fulfilments-firestore-read-projection)).
 
-### 6. List my vendor orders
+There is no role in the path. The forwarded permissions pick the scope:
+
+| Caller holds | Sees | Filters | `userId` (buyer) |
+|---|---|---|---|
+| `orders:read` | lines of **every** shop | `vendorId`, `orderId`, `status`, `from`, `to` | yes |
+| otherwise (`store:manage`, shop owner) | only lines of the caller's **own shop** | `orderId`, `status`, `from`, `to`; `vendorId` → `400 VALIDATION_FAILED` | no |
+
+**Own shop** is resolved exactly like before: `StoreContextService.requireOwnStoreId(callerId)` → `GET /internal/vendors/by-user/{userId}` (cached 60 s). `404 VENDOR_NOT_FOUND` or `status ≠ APPROVED` → **`403 VENDOR_NOT_ACTIVE`**. A line of another shop is reported as `404 FULFILMENT_NOT_FOUND`, never `403`. A shop owner is also a customer: their own purchases stay under `GET /api/orders`.
+
+| Gateway rule | Admits | Permissions (any of) |
+|---|---|---|
+| `fulfilments-read` | `GET /api/fulfilments`, `GET /api/fulfilments/*` | `orders:read`, `store:manage` |
+| `fulfilments-ship` | `POST /api/fulfilments/*/ship` | `store:manage` |
+
+**`FulfilmentResponse`** (null fields omitted)
+
+| Field | Type | Notes |
+|---|---|---|
+| `id` | UUID | Fulfilment id = order item id |
+| `orderId`, `orderNumber` | string | Parent order |
+| `orderStatus` | `OrderStatus` | Current status of the whole order |
+| `placedAt` | instant | Order creation time; sort key and `from` / `to` filter |
+| `confirmedAt` | instant | Payment time |
+| `vendorId` | UUID | Owning shop |
+| `userId` | UUID | Buyer. **`orders:read` view only** |
+| `productId`, `productName`, `imageUrl`, `sku` | string | Line snapshot from checkout |
+| `quantity`, `unitPrice`, `lineTotal`, `currency` | number / string | Line money only, never the order total |
+| `status` | `FulfilmentStatus` | `PENDING`, `SHIPPED`, `DELIVERED`, `CANCELLED` |
+| `carrier`, `trackingNumber`, `shippedAt`, `deliveredAt` | string / instant | Set once shipped / delivered |
+| `shippingAddress` | object | Address snapshot needed to ship |
+
+### 6. List fulfilments
 
 | | |
 |---|---|
-| Method & path | `GET /api/v1/vendor/orders` |
-| Via gateway | `http://localhost:8080/api/v1/vendor/orders` |
-| Access | 🏪 `APPROVED` vendor — only orders containing their items, and only their items |
+| Method & path | `GET /api/fulfilments` |
+| Via gateway | `http://localhost:8080/api/fulfilments` |
+| Access | 🛂 gateway rule `fulfilments-read` (`orders:read` or `store:manage`) (scoped) |
 | Idempotent | yes (read) |
-
-**Request headers** — `Authorization` (token with `VENDOR` role).
 
 **Query parameters**
 
 | Name | Type | Required | Default | Validation |
 |---|---|---|---|---|
-| `fulfilmentStatus` | `FulfilmentStatus` | no | all | `PENDING`, `SHIPPED`, `DELIVERED`, `CANCELLED`. Selects orders having ≥ 1 of **my** items in this status |
+| `vendorId` | UUID | no | — | **`orders:read` only**, otherwise `400 VALIDATION_FAILED` on `vendorId` |
+| `orderId` | UUID | no | — | Lines of one order |
+| `status` | `FulfilmentStatus` | no | all | `PENDING`, `SHIPPED`, `DELIVERED`, `CANCELLED` (the line status) |
+| `from` | ISO-8601 instant | no | — | `placedAt >= from` |
+| `to` | ISO-8601 instant | no | — | `placedAt < to`; must be after `from` |
 | `page` | int | no | 0 | ≥ 0 |
 | `size` | int | no | 20 | 1–100 |
 
-Sort is fixed to `createdAt,desc`.
-
-**Request body** — none.
+Sort is fixed to `placedAt,desc` (ties broken by document id).
 
 **Processing flow**
 
-1. Resolve `vendorId` (403 if not active).
-2. `OrderQueryRepository.findVendorOrders`:
-   ```sql
-   SELECT o.* FROM orders o
-   WHERE o.confirmed_at IS NOT NULL
-     AND EXISTS (SELECT 1 FROM order_items i
-                 WHERE i.order_id = o.id AND i.vendor_id = :vendorId
-                   AND (:fs IS NULL OR i.fulfilment_status = :fs))
-   ORDER BY o.created_at DESC LIMIT :size OFFSET :offset
-   ```
-   zipped with the matching `COUNT(*)`.
-3. `findByOrderIdInAndVendorId(orderIds, vendorId)` — **only this vendor's items**, all of them for each returned order.
-4. Map with `VendorOrderMapper` (no totals, no payment, no other vendors' items).
+1. Parse and validate the query parameters (bad UUID, unknown status, bad instant, `to <= from` → `400`).
+2. With `orders:read`: search `fulfilments` with the given filters.
+3. Otherwise: `vendorId` given → `400`; resolve own shop (`403 VENDOR_NOT_ACTIVE`); search with `vendorId = ownShop` plus the other filters.
+4. `Mono.zip(search, count)` → `PageResponse<FulfilmentResponse>`.
 
-**Success response** — `200 OK`
+**Success response** — `200 OK` (shop-owner view)
 
 ```json
 {
   "content": [
     {
+      "id": "a1b2c3d4-0001-4e5f-8a9b-0c1d2e3f4a51",
       "orderId": "7c9e6679-7425-40de-944b-e07fc1f90ae7",
       "orderNumber": "ORD-20261014-7KQ2M9",
       "orderStatus": "CONFIRMED",
-      "createdAt": "2026-10-14T10:15:30.123Z",
+      "placedAt": "2026-10-14T10:15:30.123Z",
       "confirmedAt": "2026-10-14T10:16:02.510Z",
+      "vendorId": "5d1e2f3a-4b5c-4d6e-8f70-819203a4b5c6",
+      "productId": "9b2f4c1a-6e3d-4f8a-b1c2-3d4e5f6a7b81",
+      "productName": "boAt Airdopes 141",
+      "imageUrl": "https://images.example/ACME-EB-141.jpg",
+      "sku": "ACME-EB-141",
+      "quantity": 1,
+      "unitPrice": 1299.00,
+      "lineTotal": 1299.00,
+      "currency": "INR",
+      "status": "PENDING",
       "shippingAddress": { "fullName": "Asha Rao", "phone": "+919876543210", "line1": "12 MG Road", "line2": "Apt 4B",
-                           "city": "Bengaluru", "state": "Karnataka", "postalCode": "560001", "country": "IN" },
-      "items": [
-        { "id": "a1b2c3d4-0001-4e5f-8a9b-0c1d2e3f4a51", "productId": "9b2f4c1a-6e3d-4f8a-b1c2-3d4e5f6a7b81",
-          "sku": "ACME-EB-141", "productName": "boAt Airdopes 141", "unitPrice": 1299.00, "quantity": 1,
-          "lineTotal": 1299.00, "fulfilmentStatus": "PENDING" }
-      ],
-      "vendorItemCount": 1,
-      "vendorSubtotal": 1299.00,
-      "currency": "INR"
+                           "city": "Bengaluru", "state": "Karnataka", "postalCode": "560001", "country": "IN" }
     }
   ],
   "page": 0, "size": 20, "totalElements": 1, "totalPages": 1, "first": true, "last": true
 }
 ```
 
-Note: the Kitchen Kart flask in the same order is **not** visible to Acme Audio, and neither is the ₹2,647 order total.
+The Kitchen Kart flask in the same order is **not** visible to Acme Audio, and neither is the ₹2,647 order total. With `orders:read` both lines are listed and each carries `"userId": "3f2b8c1e-5d4a-4e7b-9a10-6c2d8e4f1a22"`.
 
 **Error responses**
 
 | Status | Code | When |
 |---|---|---|
-| 400 | `VALIDATION_FAILED` | Bad `fulfilmentStatus`, `size` |
-| 403 | `FORBIDDEN` | Token has no `VENDOR` role |
-| 403 | `VENDOR_NOT_ACTIVE` | Vendor profile missing, `PENDING`, `REJECTED` or `SUSPENDED` |
+| 400 | `VALIDATION_FAILED` | Bad `vendorId` / `orderId` UUID, unknown `status`, bad `from` / `to`, `to <= from`, `size`; `vendorId` without `orders:read` |
+| 403 | `FORBIDDEN` | Gateway: caller holds neither `orders:read` nor `store:manage` |
+| 403 | `VENDOR_NOT_ACTIVE` | No `orders:read` and the caller's shop is missing, `PENDING`, `REJECTED` or `SUSPENDED` |
 | 503 | `DOWNSTREAM_UNAVAILABLE` | vendor-service down and no cached entry |
 
-**curl example**
+**curl examples**
 
 ```bash
-curl -s "http://localhost:8080/api/v1/vendor/orders?fulfilmentStatus=PENDING&page=0&size=20" \
+curl -s "http://localhost:8080/api/fulfilments?status=PENDING&page=0&size=20" \
   -H "Authorization: Bearer $VENDOR_TOKEN"
+
+curl -s "http://localhost:8080/api/fulfilments?vendorId=5d1e2f3a-4b5c-4d6e-8f70-819203a4b5c6&status=SHIPPED&from=2026-10-01T00:00:00Z&to=2026-11-01T00:00:00Z" \
+  -H "Authorization: Bearer $SUPPORT_TOKEN"
 ```
 
 ---
 
-### 7. Get one vendor order
+### 7. Get a fulfilment
 
 | | |
 |---|---|
-| Method & path | `GET /api/v1/vendor/orders/{orderId}` |
-| Via gateway | `http://localhost:8080/api/v1/vendor/orders/{orderId}` |
-| Access | 🏪 `APPROVED` vendor with ≥ 1 item in the order |
+| Method & path | `GET /api/fulfilments/{fulfilmentId}` |
+| Via gateway | `http://localhost:8080/api/fulfilments/{fulfilmentId}` |
+| Access | 🛂 gateway rule `fulfilments-read` (`orders:read` or `store:manage`) (scoped) |
 | Idempotent | yes (read) |
 
-**Request headers** — `Authorization`.
-
-**Path parameters** — `orderId` (UUID).
-
-**Request body** — none.
+**Path parameters** — `fulfilmentId` (UUID).
 
 **Processing flow**
 
-1. Resolve `vendorId`.
-2. `Mono.zip(orderRepository.findById(orderId), itemRepository.findByOrderIdAndVendorId(orderId, vendorId).collectList())`.
-3. Order missing, `confirmed_at IS NULL`, or item list empty → `404 ORDER_NOT_FOUND` (don't reveal that the order exists).
-4. Map to `VendorOrderResponse`.
+1. With `orders:read`: `fulfilments/{fulfilmentId}` → full view; missing → `404`.
+2. Otherwise: resolve own shop (`403 VENDOR_NOT_ACTIVE`), read the document, and keep it only if `vendorId = ownShop`; else `404 FULFILMENT_NOT_FOUND` (don't reveal that the line exists).
 
-**Success response** — `200 OK` — one `VendorOrderResponse` (same shape as an element of #6).
+**Success response** — `200 OK` — one `FulfilmentResponse` (same shape as an element of #6).
 
 **Error responses**
 
 | Status | Code | When |
 |---|---|---|
-| 400 | `VALIDATION_FAILED` | Bad UUID |
+| 400 | `VALIDATION_FAILED` | Bad UUID (`fulfilmentId`) |
 | 403 | `FORBIDDEN` / `VENDOR_NOT_ACTIVE` | As in #6 |
-| 404 | `ORDER_NOT_FOUND` | Unknown, unpaid, or no items of this vendor |
+| 404 | `FULFILMENT_NOT_FOUND` | Unknown id, line of an unpaid order, or (without `orders:read`) a line of another shop |
 
 **curl example**
 
 ```bash
-curl -s http://localhost:8080/api/v1/vendor/orders/7c9e6679-7425-40de-944b-e07fc1f90ae7 \
+curl -s http://localhost:8080/api/fulfilments/a1b2c3d4-0001-4e5f-8a9b-0c1d2e3f4a51 \
   -H "Authorization: Bearer $VENDOR_TOKEN"
 ```
 
 ---
 
-### 8. Ship an item
+### 8. Ship a fulfilment
 
 | | |
 |---|---|
-| Method & path | `POST /api/v1/vendor/orders/{orderId}/items/{itemId}/ship` |
-| Via gateway | `http://localhost:8080/api/v1/vendor/orders/{orderId}/items/{itemId}/ship` |
-| Access | 🏪 `APPROVED` vendor that owns the item (`order_items.vendor_id`) |
-| Idempotent | No. Shipping an already shipped item → `409 INVALID_ORDER_STATE` (no change) |
+| Method & path | `POST /api/fulfilments/{fulfilmentId}/ship` |
+| Via gateway | `http://localhost:8080/api/fulfilments/{fulfilmentId}/ship` |
+| Access | 🛂 gateway rule `fulfilments-ship` (`store:manage`); **owner of the line only**. Staff cannot ship (the gateway stops `orders:read` / `orders:manage` alone, and order-service still requires an own shop) |
+| Idempotent | No. Shipping an already shipped line → `409 INVALID_ORDER_STATE` (no change) |
 
 **Request headers** — `Authorization`, `Content-Type: application/json`.
 
-**Path parameters**
-
-| Name | Type | Required | Validation |
-|---|---|---|---|
-| `orderId` | string | yes | UUID |
-| `itemId` | string | yes | UUID |
+**Path parameters** — `fulfilmentId` (UUID).
 
 **Request body**
 
@@ -773,51 +837,57 @@ curl -s http://localhost:8080/api/v1/vendor/orders/7c9e6679-7425-40de-944b-e07fc
 
 **Processing flow**
 
-1. Resolve `vendorId`.
-2. `findByIdAndOrderIdAndVendorId(itemId, orderId, vendorId)` → empty → `404 ORDER_ITEM_NOT_FOUND`.
-3. Load order. Status must be `CONFIRMED` or `PARTIALLY_SHIPPED` and item `PENDING` → else `409 INVALID_ORDER_STATE`.
-4. **Transaction** (retried up to 3× on `OptimisticLockingFailureException`):
-   1. `markItemShipped`: `UPDATE order_items SET fulfilment_status='SHIPPED', carrier=?, tracking_number=?, shipped_at=now WHERE id=? AND vendor_id=? AND fulfilment_status='PENDING'`. 0 rows → `409 INVALID_ORDER_STATE` (already shipped, or cancelled by a concurrent cancel).
-   2. Reload all items of the order; `deriveStatus`: every non-`CANCELLED` item `SHIPPED` → `SHIPPED` (set `shipped_at`), else `PARTIALLY_SHIPPED`.
-   3. Save order with `@Version`. Insert history only if the status changed (`changed_by = vendor's userId`, role `VENDOR`, reason `Item ACME-EB-141 shipped via Delhivery`).
-5. Notify `ORDER_SHIPPED` to the buyer (item name, carrier, tracking number).
-6. Return `200` with the vendor-scoped order.
+1. Resolve own shop (`403 VENDOR_NOT_ACTIVE`).
+2. Read `fulfilments/{fulfilmentId}`; missing or `vendorId ≠ ownShop` → `404 FULFILMENT_NOT_FOUND`.
+3. `OrderRepository.update(orderId, …)` in one Firestore transaction:
+   1. Find the line in the order and check it still belongs to the shop (else `404`).
+   2. Order status must be `CONFIRMED` or `PARTIALLY_SHIPPED`, and the line `PENDING` → else `409 INVALID_ORDER_STATE`.
+   3. Line → `SHIPPED` with carrier, tracking number, `shippedAt = now`.
+   4. `deriveStatus`: every non-`CANCELLED` line shipped → `SHIPPED` (set `shippedAt`), else `PARTIALLY_SHIPPED`. If the status changed, append a history entry (`changedBy = owner's userId`, role `VENDOR`, reason `Item ACME-EB-141 shipped via Delhivery`).
+   5. Write the order and refresh every `fulfilments` document of the order.
+4. Notify `ORDER_SHIPPED` to the buyer (product name, carrier, tracking number).
+5. Return `200` with the shipped line (shop-owner view).
 
 **Success response** — `200 OK`
 
 ```json
 {
+  "id": "a1b2c3d4-0001-4e5f-8a9b-0c1d2e3f4a51",
   "orderId": "7c9e6679-7425-40de-944b-e07fc1f90ae7",
   "orderNumber": "ORD-20261014-7KQ2M9",
   "orderStatus": "PARTIALLY_SHIPPED",
-  "createdAt": "2026-10-14T10:15:30.123Z",
+  "placedAt": "2026-10-14T10:15:30.123Z",
   "confirmedAt": "2026-10-14T10:16:02.510Z",
+  "vendorId": "5d1e2f3a-4b5c-4d6e-8f70-819203a4b5c6",
+  "productId": "9b2f4c1a-6e3d-4f8a-b1c2-3d4e5f6a7b81",
+  "productName": "boAt Airdopes 141",
+  "sku": "ACME-EB-141",
+  "quantity": 1, "unitPrice": 1299.00, "lineTotal": 1299.00, "currency": "INR",
+  "status": "SHIPPED",
+  "carrier": "Delhivery",
+  "trackingNumber": "DLV4839201776IN",
+  "shippedAt": "2026-10-15T06:40:11.004Z",
   "shippingAddress": { "fullName": "Asha Rao", "phone": "+919876543210", "line1": "12 MG Road", "line2": "Apt 4B",
-                       "city": "Bengaluru", "state": "Karnataka", "postalCode": "560001", "country": "IN" },
-  "items": [
-    { "id": "a1b2c3d4-0001-4e5f-8a9b-0c1d2e3f4a51", "sku": "ACME-EB-141", "productName": "boAt Airdopes 141",
-      "unitPrice": 1299.00, "quantity": 1, "lineTotal": 1299.00, "fulfilmentStatus": "SHIPPED",
-      "carrier": "Delhivery", "trackingNumber": "DLV4839201776IN", "shippedAt": "2026-10-15T06:40:11.004Z" }
-  ],
-  "vendorItemCount": 1, "vendorSubtotal": 1299.00, "currency": "INR"
+                       "city": "Bengaluru", "state": "Karnataka", "postalCode": "560001", "country": "IN" }
 }
 ```
 
-`orderStatus` is `PARTIALLY_SHIPPED` because Kitchen Kart's item is still `PENDING`. When Kitchen Kart ships, the order becomes `SHIPPED`.
+`orderStatus` is `PARTIALLY_SHIPPED` because Kitchen Kart's line is still `PENDING`. When Kitchen Kart ships its line, the order becomes `SHIPPED`.
 
 **Error responses**
 
 | Status | Code | When |
 |---|---|---|
-| 400 | `VALIDATION_FAILED` | Missing `carrier` / `trackingNumber`, bad format, bad UUIDs |
-| 403 | `FORBIDDEN` / `VENDOR_NOT_ACTIVE` | As in #6 |
-| 404 | `ORDER_ITEM_NOT_FOUND` | Item not in this order or belongs to another vendor |
-| 409 | `INVALID_ORDER_STATE` | Order not `CONFIRMED`/`PARTIALLY_SHIPPED` (unpaid, cancelled, delivered), item not `PENDING`, or concurrent update after 3 retries |
+| 400 | `VALIDATION_FAILED` | Missing `carrier` / `trackingNumber`, bad format, bad UUID |
+| 403 | `FORBIDDEN` | Gateway: caller lacks `store:manage` (gateway rule `fulfilments-ship`) |
+| 403 | `VENDOR_NOT_ACTIVE` | Caller has no `APPROVED` shop |
+| 404 | `FULFILMENT_NOT_FOUND` | Unknown id, line of an unpaid order, or a line of another shop |
+| 409 | `INVALID_ORDER_STATE` | Order not `CONFIRMED`/`PARTIALLY_SHIPPED` (cancelled, delivered), or line not `PENDING` |
 
 **curl example**
 
 ```bash
-curl -i -X POST http://localhost:8080/api/v1/vendor/orders/7c9e6679-7425-40de-944b-e07fc1f90ae7/items/a1b2c3d4-0001-4e5f-8a9b-0c1d2e3f4a51/ship \
+curl -i -X POST http://localhost:8080/api/fulfilments/a1b2c3d4-0001-4e5f-8a9b-0c1d2e3f4a51/ship \
   -H "Authorization: Bearer $VENDOR_TOKEN" \
   -H "Content-Type: application/json" \
   -d '{"carrier":"Delhivery","trackingNumber":"DLV4839201776IN"}'
@@ -825,124 +895,17 @@ curl -i -X POST http://localhost:8080/api/v1/vendor/orders/7c9e6679-7425-40de-94
 
 ---
 
-## Admin endpoints
+## Staff endpoints
 
-Admin endpoints are guarded by **permission**, not role: `@PreAuthorize("hasAuthority('orders:read')")` on #9–#10 and `@PreAuthorize("hasAuthority('orders:manage')")` on #11–#12. The service's `/api/v1/admin/**` path rule only requires authentication; the gateway already rejects tokens with neither `ROLE_ADMIN` nor any catalog permission ([07 §7.2](../01-cross-cutting/07-roles-and-permissions.md#72-enforcement-points)). System `ADMIN` holds both permissions. Missing permission → `403 FORBIDDEN`.
+> **Audit:** staff writes (#5 with `orders:manage`, #9) record `changed_by = <caller userId>` and `changed_by_role = ADMIN`. In `order_status_history`, `ADMIN` means "acted while holding `orders:manage`" (system `ADMIN` **or** a custom role such as `ORDER_MANAGER`); `changed_by` identifies the person.
 
-> **Audit:** admin writes (#11, #12) record `changed_by = <caller userId>` and `changed_by_role = ADMIN`. In `order_status_history`, `ADMIN` means "acted through an admin endpoint while holding the required permission" (system `ADMIN` **or** a custom role such as `ORDER_MANAGER`); `changed_by` identifies the person.
-
-### 9. Search all orders
+### 9. Mark delivered
 
 | | |
 |---|---|
-| Method & path | `GET /api/v1/admin/orders` |
-| Via gateway | `http://localhost:8080/api/v1/admin/orders` |
-| Access | 🔑 `orders:read` (ADMIN or any role holding it) |
-| Idempotent | yes (read) |
-
-**Request headers** — `Authorization`.
-
-**Query parameters**
-
-| Name | Type | Required | Default | Validation |
-|---|---|---|---|---|
-| `status` | `OrderStatus` | no | all | enum |
-| `userId` | string | no | — | UUID |
-| `vendorId` | string | no | — | UUID. Orders containing ≥ 1 item of this vendor |
-| `from` | ISO-8601 instant | no | — | `created_at >= from` |
-| `to` | ISO-8601 instant | no | — | `created_at < to`; `from < to` |
-| `page` | int | no | 0 | ≥ 0 |
-| `size` | int | no | 20 | 1–100 |
-| `sort` | string | no | `createdAt,desc` | `createdAt` or `totalAmount` |
-
-**Request body** — none.
-
-**Processing flow**
-
-1. Validate filters and sort whitelist (`createdAt → created_at`, `totalAmount → total_amount`).
-2. `OrderQueryRepository.findAdminOrders` builds a parameterised `WHERE` (never string-concatenated values); `vendorId` uses `EXISTS (SELECT 1 FROM order_items i WHERE i.order_id = o.id AND i.vendor_id = :vendorId)`. Zipped with `countAdminOrders`.
-3. Map to `PageResponse<AdminOrderSummaryResponse>`.
-
-**Success response** — `200 OK`
-
-```json
-{
-  "content": [
-    {
-      "id": "7c9e6679-7425-40de-944b-e07fc1f90ae7",
-      "orderNumber": "ORD-20261014-7KQ2M9",
-      "userId": "3f2b8c1e-5d4a-4e7b-9a10-6c2d8e4f1a22",
-      "status": "PENDING_PAYMENT",
-      "totalAmount": 2647.00,
-      "currency": "INR",
-      "itemCount": 3,
-      "createdAt": "2026-10-14T10:15:30.123Z",
-      "updatedAt": "2026-10-14T10:15:30.400Z"
-    }
-  ],
-  "page": 0, "size": 20, "totalElements": 1, "totalPages": 1, "first": true, "last": true
-}
-```
-
-**Error responses** — `400 VALIDATION_FAILED` (bad enum / UUID / dates / sort), `401`, `403 FORBIDDEN` (caller lacks `orders:read`).
-
-**curl example**
-
-```bash
-curl -s "http://localhost:8080/api/v1/admin/orders?status=PENDING_PAYMENT&from=2026-10-14T00:00:00Z&to=2026-10-15T00:00:00Z&sort=totalAmount,desc" \
-  -H "Authorization: Bearer $ADMIN_TOKEN"
-```
-
----
-
-### 10. Get any order (admin)
-
-| | |
-|---|---|
-| Method & path | `GET /api/v1/admin/orders/{orderId}` |
-| Via gateway | `http://localhost:8080/api/v1/admin/orders/{orderId}` |
-| Access | 🔑 `orders:read` (ADMIN or any role holding it) |
-| Idempotent | yes (read) |
-
-**Request headers** — `Authorization`. **Path parameters** — `orderId` (UUID). **Request body** — none.
-
-**Processing flow**
-
-1. `findById` → `404 ORDER_NOT_FOUND`.
-2. Zip items + full history.
-3. Map to `AdminOrderResponse` (adds `userId`, `reservationId`, and `changedBy` in history).
-
-**Success response** — `200 OK` — like #4 plus:
-
-```json
-{
-  "userId": "3f2b8c1e-5d4a-4e7b-9a10-6c2d8e4f1a22",
-  "reservationId": "0f8e7d6c-5b4a-4392-8170-6f5e4d3c2b1a",
-  "statusHistory": [
-    { "toStatus": "PENDING_PAYMENT", "reason": "Checkout", "changedBy": "3f2b8c1e-5d4a-4e7b-9a10-6c2d8e4f1a22", "changedByRole": "USER", "createdAt": "2026-10-14T10:15:30.123Z" },
-    { "fromStatus": "PENDING_PAYMENT", "toStatus": "CONFIRMED", "reason": "Payment SUCCEEDED (MOCK-8F3K2L)", "changedBy": "3f2b8c1e-5d4a-4e7b-9a10-6c2d8e4f1a22", "changedByRole": "USER", "createdAt": "2026-10-14T10:16:02.510Z" }
-  ]
-}
-```
-
-**Error responses** — `400 VALIDATION_FAILED`, `403 FORBIDDEN` (caller lacks `orders:read`), `404 ORDER_NOT_FOUND`.
-
-**curl example**
-
-```bash
-curl -s http://localhost:8080/api/v1/admin/orders/7c9e6679-7425-40de-944b-e07fc1f90ae7 \
-  -H "Authorization: Bearer $ADMIN_TOKEN"
-```
-
----
-
-### 11. Mark delivered
-
-| | |
-|---|---|
-| Method & path | `POST /api/v1/admin/orders/{orderId}/deliver` |
-| Via gateway | `http://localhost:8080/api/v1/admin/orders/{orderId}/deliver` |
-| Access | 🔑 `orders:manage` (ADMIN or any role holding it) |
+| Method & path | `POST /api/orders/{orderId}/deliver` |
+| Via gateway | `http://localhost:8080/api/orders/{orderId}/deliver` |
+| Access | 🛂 gateway rule `orders-deliver` (`orders:manage`) |
 | Idempotent | No. A second call on a `DELIVERED` order → `409 INVALID_ORDER_STATE` (no change) |
 
 **Request headers** — `Authorization`. **Path parameters** — `orderId` (UUID). **Request body** — none.
@@ -951,85 +914,38 @@ curl -s http://localhost:8080/api/v1/admin/orders/7c9e6679-7425-40de-944b-e07fc1
 
 1. `findById` → `404 ORDER_NOT_FOUND`.
 2. `OrderStateMachine.requireTransition(order, DELIVERED)` — only from `SHIPPED`, else `409 INVALID_ORDER_STATE`.
-3. **Transaction:** `deliverShippedItems` (`UPDATE order_items SET fulfilment_status='DELIVERED', delivered_at=now WHERE order_id=? AND fulfilment_status='SHIPPED'`); order `DELIVERED`, `delivered_at` with `@Version`; history (`changed_by = callerUserId`, `changed_by_role = ADMIN`).
+3. **Transaction:** every `SHIPPED` item → `DELIVERED` (`delivered_at = now`); order `DELIVERED`, `delivered_at`; history (`changed_by = callerUserId`, `changed_by_role = ADMIN`).
 4. Notify `ORDER_DELIVERED` to the buyer.
-5. Return `200` `AdminOrderResponse`.
+5. Return `200` `OrderResponse` (full view).
 
-**Success response** — `200 OK` — `AdminOrderResponse` with `"status": "DELIVERED"`, `"deliveredAt": "2026-10-17T09:12:45.300Z"`, every non-cancelled item `"fulfilmentStatus": "DELIVERED"`.
+**Success response** — `200 OK` — `OrderResponse` (full view) with `"status": "DELIVERED"`, `"deliveredAt": "2026-10-17T09:12:45.300Z"`, every non-cancelled item `"fulfilmentStatus": "DELIVERED"`.
 
 **Error responses**
 
 | Status | Code | When |
 |---|---|---|
-| 403 | `FORBIDDEN` | Caller lacks `orders:manage` (e.g. `SUPPORT_AGENT` with `orders:read` only) |
+| 403 | `FORBIDDEN` | Gateway: caller lacks `orders:manage` (e.g. `SUPPORT_AGENT` with `orders:read` only) |
 | 404 | `ORDER_NOT_FOUND` | Unknown order |
 | 409 | `INVALID_ORDER_STATE` | Order not `SHIPPED` (e.g. `PARTIALLY_SHIPPED`, `DELIVERED`, `CANCELLED`), or concurrent update |
 
 **curl example**
 
 ```bash
-curl -i -X POST http://localhost:8080/api/v1/admin/orders/7c9e6679-7425-40de-944b-e07fc1f90ae7/deliver \
+curl -i -X POST http://localhost:8080/api/orders/7c9e6679-7425-40de-944b-e07fc1f90ae7/deliver \
   -H "Authorization: Bearer $ADMIN_TOKEN"
-```
-
----
-
-### 12. Cancel any order (admin)
-
-| | |
-|---|---|
-| Method & path | `POST /api/v1/admin/orders/{orderId}/cancel` |
-| Via gateway | `http://localhost:8080/api/v1/admin/orders/{orderId}/cancel` |
-| Access | 🔑 `orders:manage` (ADMIN or any role holding it) |
-| Idempotent | Same as #5 |
-
-**Request headers** — `Authorization`, `Content-Type: application/json`. **Path parameters** — `orderId` (UUID).
-
-**Request body**
-
-```json
-{ "reason": "Customer reported fraudulent use of their account" }
-```
-
-| Field | Type | Required | Rules |
-|---|---|---|---|
-| `reason` | string | **yes** | 5–255 chars |
-
-**Processing flow** — identical to #5 except: loaded with `findById` (no ownership filter), `cancellation_reason = ADMIN_CANCELLED`, history `changed_by = callerUserId`, `changed_by_role = ADMIN`, `reason` from the body; response is `AdminOrderResponse`. Same allowed states (unpaid, or `CONFIRMED` with nothing shipped).
-
-**Success response** — `200 OK` — `AdminOrderResponse` with `"status": "CANCELLED"`, `"cancellationReason": "ADMIN_CANCELLED"`.
-
-**Error responses**
-
-| Status | Code | When |
-|---|---|---|
-| 400 | `VALIDATION_FAILED` | `reason` missing or too short / long |
-| 403 | `FORBIDDEN` | Caller lacks `orders:manage` |
-| 404 | `ORDER_NOT_FOUND` | Unknown order |
-| 409 | `INVALID_ORDER_STATE` | Shipped, delivered, already cancelled, payment in progress / being finalised, reservation already committed |
-| 503 / 504 | `DOWNSTREAM_UNAVAILABLE` / `DOWNSTREAM_TIMEOUT` | Release or refund failed (order unchanged) |
-
-**curl example**
-
-```bash
-curl -i -X POST http://localhost:8080/api/v1/admin/orders/7c9e6679-7425-40de-944b-e07fc1f90ae7/cancel \
-  -H "Authorization: Bearer $ADMIN_TOKEN" \
-  -H "Content-Type: application/json" \
-  -d '{"reason":"Customer reported fraudulent use of their account"}'
 ```
 
 ---
 
 ## Internal endpoints (Internal — not routed by gateway)
 
-**None.** Order-service is the orchestrator: it calls cart, user, product, inventory, payment, vendor and notification services, but no service calls it ([inter-service contract §5](../01-cross-cutting/03-inter-service-communication.md#5-internal-api-contract-master-list)). `InternalTokenFilter` is still on the classpath (from `shopmcp-common`), so any future `/internal/**` route is protected by default.
+**None.** Order-service is the orchestrator: it calls cart, user, product, inventory, payment, vendor and notification services, but no service calls it ([inter-service contract §5](../01-cross-cutting/03-inter-service-communication.md#5-internal-api-contract-master-list)). There is no internal-token check; a future `/internal/**` route would be protected only by the network (`server.address: 127.0.0.1`, or a private network where only the gateway is exposed) and the gateway's `404` for `/internal/**`.
 
 The internal calls order-service **makes** are listed in [README §4 Dependencies](README.md#4-dependencies). Example of one, useful when testing with WireMock or by hand:
 
 ```bash
-# What order-service sends to payment-service on pay (direct port, internal token)
-curl -i -X POST http://localhost:8087/internal/v1/payments \
-  -H "X-Internal-Token: change-me-local-only" \
+# What order-service sends to payment-service on pay (direct port, no token)
+curl -i -X POST http://localhost:8087/internal/payments \
   -H "X-Correlation-Id: c0a8012e-7f3a-4c1e-9a7a-2b1d5f0c9e11" \
   -H "X-User-Id: 3f2b8c1e-5d4a-4e7b-9a10-6c2d8e4f1a22" \
   -H "Content-Type: application/json" \

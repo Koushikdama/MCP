@@ -46,7 +46,7 @@ flowchart LR
     GH[(GitHub repo<br/>product images)]
 
     PM -->|HTTPS + JWT| GW
-    CU -->|POST /api/v1/chat + JWT| CC
+    CU -->|POST /api/chat + JWT| CC
     CC <-->|prompt / tool calls| LLM
     CC -->|MCP Streamable HTTP + JWT| MS
     MS -->|REST + same JWT| GW
@@ -80,8 +80,8 @@ All services register with Eureka. WebClient calls use `lb://<service-name>`, wh
 | Service | Port | DB | Owns (source of truth) | Calls (internal) |
 |---|---|---|---|---|
 | discovery-server | 8761 | — | Service registry | — |
-| api-gateway | 8080 | — | Routing, edge security, rate limiting | Every service (routing only) |
-| user-service | 8081 | user_db | Users, credentials, roles, refresh tokens, addresses, JWT signing keys | notification (WELCOME, fire‑and‑forget) |
+| api-gateway | 8080 | — | Routing, edge security (token validation, revocation check after logout or disable, and the access rule table that decides who may call each endpoint), rate limiting, **public auth**: `/api/auth/*` and the OAuth2 authorization‑code + PKCE server `/oauth2/*` | Every service (routing); user-service `/internal/auth/**` and Firebase Auth REST (auth) |
+| user-service | 8081 | user_db | Users, roles, addresses; in this build creates Firebase accounts, sets claims, checks sessions, revokes them and reports their status (`tokensValidAfter`, disabled) for the gateway (`/internal/auth/**`). No public auth endpoints, no passwords or signing keys | notification (WELCOME, fire‑and‑forget) |
 | vendor-service | 8082 | vendor_db | Vendor applications and store profiles | user (grant role), product (hide/show products on suspend), notification |
 | product-service | 8083 | product_db | Categories, products, product images | vendor (resolve vendor), inventory (create record, availability) |
 | inventory-service | 8084 | inventory_db | Stock levels, reservations, stock movements | vendor (resolve vendor for ownership), notification (low stock) |
@@ -98,11 +98,11 @@ All services register with Eureka. WebClient calls use `lb://<service-name>`, wh
 
 | From → To | Path | Auth | Why |
 |---|---|---|---|
-| External client → gateway | `/api/v1/**` | `Authorization: Bearer <user JWT>` (or public) | Single public entry point |
-| Gateway → service | same path | JWT relayed unchanged | Each service re‑validates the JWT (zero trust) |
-| Service → service | `/internal/v1/**` via `lb://` | `X-Internal-Token` (shared secret) + `X-Correlation-Id` (+ `X-User-Id` for audit) | Works for user flows **and** scheduled jobs that have no user token |
+| External client → gateway | `/api/**` | `Authorization: Bearer <user JWT>` (or public) | Single public entry point |
+| Gateway → service | same path | `X-User-Id`, `X-User-Email`, `X-User-Name`, `X-User-Roles`, `X-User-Permissions` set by the gateway on authenticated requests (client copies stripped); `Authorization` passed through but ignored | Only the gateway validates the token. Services trust the `X-User-*` headers and use them to scope data. Service ports must not be reachable from outside: services bind `127.0.0.1`, and with Docker Compose / Kubernetes only the gateway is exposed ([02 §5.4](../01-cross-cutting/02-authentication-authorization.md#54-gateway-trust-model)) |
+| Service → service | `/internal/**` via the base URL in `shopmcp.services.*` | No token: protected by the network. `X-Correlation-Id` (+ `X-User-Id` when there is a real gateway user) | Works for user flows **and** scheduled jobs that have no user token |
 | Chat client → MCP server | `/mcp` | User JWT | MCP server acts **as** the user |
-| MCP server → gateway | `/api/v1/**` | Same user JWT | Reuses all public authorization rules |
+| MCP server → gateway | `/api/**` | Same user JWT | Reuses all public authorization rules |
 
 The gateway **rejects every `/internal/**` request** with `404`, so internal endpoints cannot be reached from outside. Details: [03-inter-service-communication.md](../01-cross-cutting/03-inter-service-communication.md).
 
@@ -123,17 +123,17 @@ sequenceDiagram
     participant PY as payment-service
     participant NS as notification-service
 
-    U->>GW: POST /api/v1/orders/checkout (Idempotency-Key, addressId)
+    U->>GW: POST /api/orders/checkout (Idempotency-Key, addressId)
     GW->>OS: forward (JWT validated)
     OS->>OS: idempotency check (userId + key)
-    OS->>CS: GET /internal/v1/carts/{userId}
-    OS->>US: GET /internal/v1/users/{userId}/addresses/{addressId}
-    OS->>PS: POST /internal/v1/products/batch
+    OS->>CS: GET /internal/carts/{userId}
+    OS->>US: GET /internal/users/{userId}/addresses/{addressId}
+    OS->>PS: POST /internal/products/batch
     OS->>OS: compute totals, save order PENDING_PAYMENT
-    OS->>IS: POST /internal/v1/inventory/reservations
+    OS->>IS: POST /internal/inventory/reservations
     alt stock OK
         IS-->>OS: 201 RESERVED (expiresAt)
-        OS->>CS: DELETE /internal/v1/carts/{userId}
+        OS->>CS: DELETE /internal/carts/{userId}
         OS-->>U: 201 order PENDING_PAYMENT
     else insufficient stock
         IS-->>OS: 409 INSUFFICIENT_STOCK
@@ -141,13 +141,13 @@ sequenceDiagram
         OS-->>U: 409 INSUFFICIENT_STOCK
     end
 
-    U->>GW: POST /api/v1/orders/{id}/pay (Idempotency-Key, cardToken)
+    U->>GW: POST /api/orders/{id}/pay (Idempotency-Key, cardToken)
     GW->>OS: forward
-    OS->>PY: POST /internal/v1/payments
+    OS->>PY: POST /internal/payments
     alt payment succeeded
-        OS->>IS: POST /internal/v1/inventory/reservations/{id}/commit
+        OS->>IS: POST /internal/inventory/reservations/{id}/commit
         OS->>OS: status CONFIRMED
-        OS--)NS: POST /internal/v1/notifications (ORDER_CONFIRMED, async)
+        OS--)NS: POST /internal/notifications (ORDER_CONFIRMED, async)
         OS-->>U: 200 CONFIRMED
     else declined
         OS->>OS: status PAYMENT_FAILED (retry allowed until expiry)
@@ -167,7 +167,7 @@ sequenceDiagram
     participant GW as api-gateway
     participant US as user-service
 
-    U->>CC: POST /api/v1/chat "show all users" (JWT)
+    U->>CC: POST /api/chat "show all users" (JWT)
     CC->>CC: validate JWT, roles=[USER]
     CC->>CC: filter tools: drop admin_* tools (layer 1)
     CC->>LLM: messages + allowed tools only
@@ -178,7 +178,7 @@ sequenceDiagram
     CC->>MS: tools/call admin_list_users (JWT)
     MS->>MS: role check fails (layer 2) → tool error FORBIDDEN
     MS--xGW: (never called)
-    Note over GW,US: Even if layer 2 had a bug, GET /api/v1/admin/users returns 403 (layer 3)
+    Note over GW,US: Even if layer 2 had a bug, the gateway rule users-read answers GET /api/users with 403 (layer 3)
 ```
 
 ## 5. Architectural decisions (ADR summary)
@@ -189,7 +189,7 @@ sequenceDiagram
 | ADR‑02 | Layered packages (`controller/service/repository`) | Familiar, fast to build, easy to onboard | Less isolation than hexagonal. Keep DB code inside `repository/` so a DB migration stays contained |
 | ADR‑03 | Database per service on one MySQL server | Loose coupling, independent schemas | No cross‑service joins; consistency is coordinated by order‑service |
 | ADR‑04 | Synchronous WebClient + orchestration instead of Kafka | Simpler to build and debug for v1 | Temporal coupling. Mitigated with timeouts, circuit breakers, compensation and expiry jobs |
-| ADR‑05 | RS256 JWT + JWKS endpoint | Services validate tokens without sharing a secret; moving to OAuth/Keycloak later = change `jwk-set-uri` | Slightly more setup than HS256 |
+| ADR‑05 | RS256 JWT + JWKS endpoint, validated **only at the gateway** | One place validates tokens (this build: Firebase ID tokens via Google's JWKS); services trust the gateway's `X-User-*` headers. Moving to OAuth/Keycloak later = change the gateway's decoder | Service ports must be private (network rule is mandatory) |
 | ADR‑06 | Separate inventory‑service | Stock changes far more often than catalog data and needs concurrency control (reservations) | Extra hop when showing availability |
 | ADR‑07 | MCP server calls the **public gateway API** with the user's JWT | One authorization model for REST and chat; no privileged back door | Extra network hop |
 | ADR‑08 | Chat client is a separate Spring Boot app | LLM cost, latency and secrets are isolated; the MCP server can be reused by other hosts (Claude Desktop, IDEs) | One more deployable |

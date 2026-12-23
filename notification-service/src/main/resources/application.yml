@@ -1,0 +1,51 @@
+server:
+  port: 8088
+  address: 127.0.0.1
+  shutdown: graceful
+
+spring:
+  application:
+    name: notification-service
+  jackson:
+    default-property-inclusion: non_null
+
+shopmcp:
+  firebase:
+    project-id: notification-service-dbbde
+    credentials-path: secrets/notification-service.json
+  services:
+    user-service: http://localhost:8081
+    vendor-service: http://localhost:8082
+  notification:
+    processing-timeout: 30s
+    email-concurrency: 4
+    retention:
+      cron: "0 0 3 * * *"
+      zone: Asia/Kolkata
+      read-notification-days: 90
+      email-log-days: 30
+      delete-batch-size: 1000
+  push:
+    sender: fcm
+    max-devices-per-user: 10
+    stale-device-days: 60
+    concurrency: 4
+  email:
+    sender: mock
+    from: ShopMCP <damakoushik969@gmail.com>
+    preview-length: 200
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,prometheus
+  endpoint:
+    health:
+      probes:
+        enabled: true
+
+springdoc:
+  paths-to-exclude: /internal/**
+  swagger-ui:
+    path: /swagger-ui.html

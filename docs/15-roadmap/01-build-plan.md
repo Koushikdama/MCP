@@ -8,7 +8,7 @@ gantt
     dateFormat  YYYY-MM-DD
     axisFormat  %d %b
     section Foundation
-    P0 Repo, common lib, discovery, gateway     :p0, 2026-10-19, 5d
+    P0 Repo, discovery, gateway     :p0, 2026-10-19, 5d
     section Identity
     P1 user-service (auth, JWT, roles)          :p1, after p0, 6d
     section Marketplace
@@ -30,14 +30,14 @@ gantt
 
 ### P0 — Foundation
 - Root aggregator `pom.xml`, `docker-compose.yml`, DB init script.
-- `shopmcp-common`: `ShopException`, `ErrorCode`, `GlobalExceptionHandler` (RFC 9457), `CorrelationIdFilter`, `InternalTokenFilter`, `JwtRoleConverter`, `CurrentUserResolver`, `PageResponse`, `InternalWebClientConfig`, auto‑configuration.
-- `discovery-server`, `api-gateway` (routes can point at services that don't exist yet).
+- No shared library. Each service carries its own copy of `ShopException`, `ErrorCode`, `GlobalExceptionHandler` (RFC 9457), `CorrelationIdFilter`, `GatewayUserFilter` (identity from the gateway's `X-User-*` headers; services validate no token), `CurrentUserResolver`, `PageResponse` and `InternalWebClientFactory`, in its own layered packages.
+- `discovery-server`, `api-gateway` (routes can point at services that don't exist yet) with the access rule table in `shopmcp.gateway.access` (permission catalog, system roles, ordered rules) and `ForwardedUserFilter` (`X-User-Id`, `X-User-Email`, `X-User-Name`, `X-User-Roles`, `X-User-Permissions`); no internal token.
 
-**Done when:** Eureka is up, the gateway starts, `/internal/**` returns 404, and errors are ProblemDetail.
+**Done when:** Eureka is up, the gateway starts, `/internal/**` returns 404, a request matching no rule is denied, and errors are ProblemDetail.
 
 ### P1 — user-service
 Signup, signin, refresh rotation, signout, JWKS, profile, addresses, admin user management, admin bootstrap, **roles & custom roles (RBAC) with permissions in the JWT**.
-**Done when:** you can sign in via the gateway and call `/users/me`. A USER gets 403 on `/admin/users` and an ADMIN gets the list. An admin creates `SUPPORT_AGENT` {`users:read`}, assigns it, and after refresh that user can list users but gets 403 on `PATCH /admin/users/{id}/status`.
+**Done when:** you can sign in via the gateway and call `/users/me`. A USER gets 403 on `GET /api/users` and an ADMIN gets the list. An admin creates `SUPPORT_AGENT` {`users:read`}, assigns it, and after refresh that user can list users but gets 403 from the gateway on `PATCH /api/users/{id}/status`.
 
 ### P2 — vendor-service + notification-service
 Apply, approve (grants VENDOR via user-service), reject, suspend. In‑app notifications plus mock email.
@@ -75,7 +75,9 @@ Testcontainers integration tests per service, WireMock client tests, ArchUnit la
 - [ ] Every endpoint in its `03-api-endpoints.md` is implemented with the documented status codes and error codes.
 - [ ] Flyway migration matches `01-entities-and-er-diagram.md`.
 - [ ] Ownership enforced in queries. A test proves user A can't read user B's resource.
-- [ ] **Every `Admin*Controller` method has `@PreAuthorize`** (ArchUnit rule). Services allow `/api/v1/admin/**` for any authenticated user and rely on method security, so a missing annotation would expose the endpoint to every staff role.
+- [ ] **Every new endpoint has a rule** in the gateway's `shopmcp.gateway.access.rules`, placed before any broader rule that would match it first. Without one the endpoint is denied; with a wrong one it is open to the wrong callers.
+- [ ] **No method security in services** (ArchUnit rule: no class or method carries a method‑security annotation). The service uses the forwarded permissions only to scope data, and a test proves a caller without the staff permission sees only their own data.
+- [ ] Service ports are not reachable from outside the gateway's network (the rule table runs only in the gateway).
 - [ ] Unit tests (StepVerifier) for service logic, `@WebFluxTest` for controllers, Testcontainers for repositories.
 - [ ] Swagger UI lists every endpoint with examples.
 - [ ] No `.block()` in main code (ArchUnit or grep check in CI).

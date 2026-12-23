@@ -11,7 +11,17 @@ erDiagram
     roles ||--o{ role_permissions : "grants 1 to 11 (custom)"
     users ||--o{ refresh_tokens : "owns sessions"
     users ||--o{ addresses : "has 0 to 5"
+    users ||--o{ federated_identities : "signs in with"
     refresh_tokens |o--o| refresh_tokens : "replaced_by"
+
+    federated_identities {
+        string id PK "provider:subject, e.g. google.com:1098..."
+        string userId FK "users.id = Firebase uid"
+        string provider "google.com"
+        string subject "Google sub"
+        string email "lowercase, at link time"
+        timestamp linkedAt
+    }
 
     users {
         char36 id PK "UUID v4"
@@ -98,7 +108,7 @@ erDiagram
 
 > **External references:** none. user-service is a root service. Other services store `user_id` as a plain `CHAR(36)` column pointing **into** this database (no FK across databases). Example: order-service `orders.user_id`, vendor-service `vendors.user_id`, notification-service `notifications.user_id`.
 >
-> **Permissions are not a table.** The catalog is the `Permission` enum in `shopmcp-common` ([07-roles-and-permissions.md §3](../01-cross-cutting/07-roles-and-permissions.md)). `role_permissions.permission` stores the enum's string value and is validated in Java, like every other enum column. `role_audit_events` deliberately has **no FKs**, so the audit trail survives role deletion.
+> **Permissions are not a table.** The catalog is the `Permission` enum in user-service's `security` package (every service keeps an identical copy) ([07-roles-and-permissions.md §3](../01-cross-cutting/07-roles-and-permissions.md)). `role_permissions.permission` stores the enum's string value and is validated in Java, like every other enum column. `role_audit_events` deliberately has **no FKs**, so the audit trail survives role deletion.
 
 ## 2. Tables
 
@@ -115,7 +125,7 @@ erDiagram
 | `status` | `VARCHAR(30)` | no | `'ACTIVE'` | Java enum `UserStatus` | `ACTIVE` / `DISABLED` (soft delete) |
 | `failed_login_attempts` | `INT` | no | `0` | — | Consecutive wrong passwords since last success or lock |
 | `locked_until` | `DATETIME(6)` | yes | `NULL` | — | Locked while `locked_until > now` |
-| `last_login_at` | `DATETIME(6)` | yes | `NULL` | — | Set on each successful sign‑in |
+| `last_login_at` | `DATETIME(6)` | yes | `NULL` | — | Set by `POST /internal/auth/sessions` when `signIn` is `true` (each successful sign‑in through the api-gateway; never on refresh) |
 | `created_at` | `DATETIME(6)` | no | — | — | `@CreatedDate` |
 | `updated_at` | `DATETIME(6)` | no | — | — | `@LastModifiedDate` |
 | `version` | `BIGINT` | no | `0` | — | `@Version` optimistic lock (profile edits, admin status changes) |
@@ -193,7 +203,7 @@ public abstract class BaseEntity implements Persistable<String> {   // as in 04-
 | Name | Columns | Why |
 |---|---|---|
 | `PRIMARY` | `user_id, role` | One row per role per user. Load roles by user |
-| `idx_user_roles_role` | `role, user_id` | Admin filter `?role=SUPPORT_AGENT`, role holders list and `userCount`, `ROLE_IN_USE` check, `GET /internal/v1/users/admins`, last‑admin count. Also serves as the index InnoDB requires on the FK column `role` |
+| `idx_user_roles_role` | `role, user_id` | Admin filter `?role=SUPPORT_AGENT`, role holders list and `userCount`, `ROLE_IN_USE` check, `GET /internal/users/admins`, last‑admin count. Also serves as the index InnoDB requires on the FK column `role` |
 
 Rows are **insert or delete only** (grant = `INSERT IGNORE`, revoke = `DELETE`), so the table has `granted_at` instead of `created_at` / `updated_at`.
 
@@ -226,7 +236,7 @@ public record UserRole(String userId, String role, Instant grantedAt, String gra
 |---|---|---|
 | `PRIMARY` | `id` | |
 | `uk_roles_name` | `name` (unique) | Name lookup on grant (`PATCH …/roles {role}`), duplicate check (R1), FK target of `user_roles.role` |
-| `idx_roles_system_name` | `is_system, name` | `GET /admin/roles?type=SYSTEM\|CUSTOM` sorted by name; custom‑role count for the 50 limit (R6) |
+| `idx_roles_system_name` | `is_system, name` | `GET /api/roles?type=SYSTEM\|CUSTOM` sorted by name; custom‑role count for the 50 limit (R6) |
 | `idx_roles_created_at` | `created_at` | `sort=createdAt` |
 
 > The table holds at most 53 rows (3 system + 50 custom), so `search` (`LIKE '%term%'` on `name`, `description`) scanning it is free.
@@ -282,7 +292,7 @@ public record RolePermission(String roleId, Permission permission, Instant creat
 | Column | Type | Null | Default | Constraints | Description |
 |---|---|---|---|---|---|
 | `id` | `CHAR(36)` | no | — | PK | |
-| `actor_id` | `VARCHAR(36)` | no | — | — (no FK) | Admin `userId` from the JWT, or `'SYSTEM'` (bootstrap; internal call without `X-User-Id`) |
+| `actor_id` | `VARCHAR(36)` | no | — | — (no FK) | Admin `userId` from the gateway's `X-User-Id` header, or `'SYSTEM'` (bootstrap; internal call without `X-User-Id`) |
 | `action` | `VARCHAR(30)` | no | — | Java enum `RoleAuditAction` | `ROLE_CREATED` / `ROLE_UPDATED` / `ROLE_DELETED` / `ROLE_GRANTED` / `ROLE_REVOKED` |
 | `role_name` | `VARCHAR(40)` | no | — | — (no FK, survives role delete) | The role affected |
 | `target_user_id` | `CHAR(36)` | yes | `NULL` | — (no FK) | Set for `ROLE_GRANTED` / `ROLE_REVOKED`, `NULL` otherwise |
@@ -336,6 +346,8 @@ public class RoleAuditEvent implements Persistable<String> {
 ```
 
 ### 2.6 `refresh_tokens`
+
+> **Sessions are held by Firebase Auth.** Public auth (`/api/auth/*`, `/oauth2/*`) lives in the api-gateway, which gets ID and refresh tokens from Firebase's REST APIs. user-service never stores, rotates or checks a refresh token: it only revokes all of a user's Firebase refresh tokens through `POST /internal/auth/users/{userId}/revocations` (signout), password change and disable. The table below is not written by the auth flows.
 
 | Column | Type | Null | Default | Constraints | Description |
 |---|---|---|---|---|---|
@@ -428,6 +440,23 @@ public class RefreshToken implements Persistable<String> {
 
 Addresses are **hard deleted** (see [04-database-strategy.md §3](../01-cross-cutting/04-database-strategy.md)). Orders keep their own snapshot.
 
+### 2.8 `federated_identities` (Firestore collection)
+
+Links an external sign-in identity ("Continue with Google") to a platform user. Written only by `FederatedIdentityRepository` from `POST /internal/auth/federated-sessions`. The user id stays the app-generated UUID (= Firebase uid); Firebase's own Google provider is not used.
+
+| Field | Type | Null | Description |
+|---|---|---|---|
+| document id | string | no | Deterministic: URL-encoded `provider` + `:` + URL-encoded `subject`, e.g. `google.com:109876543210987654321`. Encoding keeps `/` out of the id (Firestore forbids it) and stays collision-free |
+| `userId` | string | no | `users` document id (UUID, equal to the Firebase uid) |
+| `provider` | string | no | `google.com` (the only accepted value) |
+| `subject` | string | no | Google `sub`, ≤ 255 chars. Stable per Google account, unlike the email |
+| `email` | string | no | Lowercase email from Google at link time (informational; lookups use the document id) |
+| `linkedAt` | timestamp | no | When the link was created |
+
+- Created with Firestore `create` (never overwritten). If two first sign-ins race, the first link wins and the second request uses it.
+- A link is looked up before the email, so a later email change on the Google side keeps resolving to the same user.
+- Never deleted by the API. No composite index is needed (point reads by id only).
+
 **Entity sketch**
 
 ```java
@@ -458,23 +487,23 @@ All enums are stored as `VARCHAR(30)` and mapped by name, except `Permission`, w
 | Enum | Values | Used in | Notes |
 |---|---|---|---|
 | `SystemRole` | `USER`, `VENDOR`, `ADMIN` | Seeded `roles` rows (`is_system = TRUE`), code that needs a specific system role | Shared enum, owned here. Do not rename. **Role names are data**: `user_roles.role`, the JWT `roles` claim and DTO `role` fields are `String`s holding a system or custom name |
-| `Permission` | `USERS_READ("users:read")`, `USERS_MANAGE("users:manage")`, `VENDORS_READ("vendors:read")`, `VENDORS_MANAGE("vendors:manage")`, `CATEGORIES_MANAGE("categories:manage")`, `PRODUCTS_READ("products:read")`, `PRODUCTS_MODERATE("products:moderate")`, `INVENTORY_READ("inventory:read")`, `ORDERS_READ("orders:read")`, `ORDERS_MANAGE("orders:manage")`, `PAYMENTS_READ("payments:read")` | `role_permissions.permission`, JWT `permissions` claim, `@PreAuthorize("hasAuthority('…')")` | Owned by **`shopmcp-common`** (shared with every service, mcp-server and mcp-chat-client). Each constant carries `value`, `resource`, `action`, `description`. `Permission.fromValue(String)` returns `Optional.empty()` for unknown strings; user-service turns that into `400 INVALID_PERMISSION` |
+| `Permission` | `USERS_READ("users:read")`, `USERS_MANAGE("users:manage")`, `VENDORS_READ("vendors:read")`, `VENDORS_MANAGE("vendors:manage")`, `CATEGORIES_MANAGE("categories:manage")`, `PRODUCTS_READ("products:read")`, `PRODUCTS_MODERATE("products:moderate")`, `INVENTORY_READ("inventory:read")`, `ORDERS_READ("orders:read")`, `ORDERS_MANAGE("orders:manage")`, `PAYMENTS_READ("payments:read")` | `role_permissions.permission`, JWT `permissions` claim, gateway rules in `shopmcp.gateway.access` (e.g. gateway rule `users-read`) | Every service keeps an identical copy in its own `security` package; user-service's copy is the catalog it validates against. Each constant carries `value`, `resource`, `action`, `description`. `Permission.fromValue(String)` returns `Optional.empty()` for unknown strings; user-service turns that into `400 INVALID_PERMISSION` |
 | `RoleAuditAction` | `ROLE_CREATED`, `ROLE_UPDATED`, `ROLE_DELETED`, `ROLE_GRANTED`, `ROLE_REVOKED` | `role_audit_events.action` | |
-| `RoleType` | `SYSTEM`, `CUSTOM` | `GET /admin/roles?type=` filter and `RoleResponse.type` | Not persisted: derived from `roles.is_system` (`TRUE` → `SYSTEM`) |
+| `RoleType` | `SYSTEM`, `CUSTOM` | `GET /api/roles?type=` filter and `RoleResponse.type` | Not persisted: derived from `roles.is_system` (`TRUE` → `SYSTEM`) |
 | `UserStatus` | `ACTIVE`, `DISABLED` | `users.status` | Shared enum, owned here |
 | `AddressLabel` | `HOME`, `WORK`, `OTHER` | `addresses.label` | |
 | `RoleAction` | `GRANT`, `REVOKE` | Request DTOs only | Not persisted |
 | `RevocationReason` | `ROTATED`, `SIGNOUT`, `REUSE_DETECTED`, `PASSWORD_CHANGED`, `USER_DISABLED` | `refresh_tokens.revoked_reason` | Only `ROTATED` tokens trigger reuse detection when presented again |
 
 ```java
-// shopmcp-common: com.shopmcp.common.security.Permission
+// user-service: com.shopmcp.user.security.Permission
 public enum Permission {
     USERS_READ("users:read", "View users and their details"),
     USERS_MANAGE("users:manage", "Enable / disable user accounts"),
     // … one constant per catalog row in 07-roles-and-permissions.md §3
     PAYMENTS_READ("payments:read", "View all payments");
 
-    private final String value;          // "users:read" = the Spring authority string
+    private final String value;          // "users:read" = the permission id used by the gateway rules
     private final String description;
     Permission(String value, String description) { this.value = value; this.description = description; }
 

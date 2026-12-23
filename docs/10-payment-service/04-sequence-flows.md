@@ -23,10 +23,10 @@ sequenceDiagram
     participant PV as MockPaymentProvider
     participant DB as payment_db
 
-    OS->>IC: POST /internal/v1/payments (X-Internal-Token) CARD tok_visa 2647.00 INR
-    IC->>IC: InternalTokenFilter + Bean Validation
-    alt token or body invalid
-        IC-->>OS: 401 INVALID_INTERNAL_TOKEN or 400 VALIDATION_FAILED
+    OS->>IC: POST /internal/payments (X-Correlation-Id, X-User-Id, no token) CARD tok_visa 2647.00 INR
+    IC->>IC: Bean Validation
+    alt body invalid
+        IC-->>OS: 400 VALIDATION_FAILED
     else valid
         IC->>PS: charge(request)
         PS->>PS: PaymentDetailsValidator (cardToken format)
@@ -44,7 +44,7 @@ sequenceDiagram
             DB-->>PS: 1 row
             PS->>PS: INFO Payment succeeded, payments_succeeded_total +1
             PS-->>IC: ChargeOutcome(created = true)
-            IC-->>OS: 201 Created, Location /api/v1/payments/4a3b2c1d..., PaymentDto SUCCEEDED
+            IC-->>OS: 201 Created, Location /api/payments/4a3b2c1d..., PaymentDto SUCCEEDED
         end
     end
 ```
@@ -66,9 +66,9 @@ sequenceDiagram
     participant PV as MockPaymentProvider
     participant DB as payment_db
 
-    C->>GW: POST /api/v1/orders/7c9e6679.../pay (Idempotency-Key, cardToken tok_fail)
-    GW->>OS: forward (JWT validated)
-    OS->>PS: POST /internal/v1/payments key pay:7c9e6679...:8c1d2e3f...
+    C->>GW: POST /api/orders/7c9e6679.../pay (Idempotency-Key, cardToken tok_fail)
+    GW->>OS: forward (token validated by GW, X-User-* headers)
+    OS->>PS: POST /internal/payments key pay:7c9e6679...:8c1d2e3f...
     PS->>DB: SELECT by idempotency_key
     DB-->>PS: no row
     PS->>PV: charge(tok_fail)
@@ -97,7 +97,7 @@ sequenceDiagram
     participant PV as MockPaymentProvider
     participant DB as payment_db
 
-    OS->>PS: POST /internal/v1/payments key pay:7c9e6679...:2d9f6b3a...
+    OS->>PS: POST /internal/payments key pay:7c9e6679...:2d9f6b3a...
     PS->>PS: Bean Validation + PaymentDetailsValidator
     PS->>DB: SELECT by idempotency_key
     DB-->>PS: existing payment 4a3b2c1d... (SUCCEEDED)
@@ -166,8 +166,8 @@ sequenceDiagram
     participant PV as MockPaymentProvider
     participant DB as payment_db
 
-    C->>OS: POST /api/v1/orders/7c9e6679.../pay (Idempotency-Key 2d9f6b3a..., tok_slow)
-    OS->>PY: POST /internal/v1/payments key pay:7c9e6679...:2d9f6b3a... (timeout 5 s, no retry)
+    C->>OS: POST /api/orders/7c9e6679.../pay (Idempotency-Key 2d9f6b3a..., tok_slow)
+    OS->>PY: POST /internal/payments key pay:7c9e6679...:2d9f6b3a... (timeout 5 s, no retry)
     PY->>DB: SELECT by key
     DB-->>PY: no row
     PY->>PV: charge(tok_slow), detached from the HTTP request
@@ -179,7 +179,7 @@ sequenceDiagram
     Note over PY,DB: Row committed although nobody is listening. The response is discarded.
 
     C->>OS: retry POST /pay with the SAME Idempotency-Key
-    OS->>PY: POST /internal/v1/payments, same key
+    OS->>PY: POST /internal/payments, same key
     alt first charge already committed (usual case)
         PY->>DB: SELECT by key
         DB-->>PY: SUCCEEDED row 4a3b2c1d...
@@ -203,7 +203,7 @@ sequenceDiagram
 - **Detached charge:** the provider call + insert run on their own subscription (`Mono.fromFuture(work.toFuture(), true)`), so order-service's disconnect does not cancel them. Without this, the 6 s charge would be cancelled at 5 s and no row would exist, while a real provider might already have taken the money.
 - **No double charge:** both calls carry the same key. The unique index lets only one row exist, and a real provider deduplicates the second charge by the same key.
 - order-service does **not** auto‑retry (its 5 s budget has no room). The customer retries with the same `Idempotency-Key`. order-service must not store the 504 as the final result for that key, otherwise the retry would never reach payment-service (see the order-service docs).
-- The customer never sees a "pending" payment here: either the replay returns `SUCCEEDED`, or the order later expires (15 minutes) and order-service releases the stock. In the unlikely case that an order expires with a `SUCCEEDED` payment row, the admin ledger shows it and order-service's expiry handling decides on a refund.
+- The customer never sees a "pending" payment here: either the replay returns `SUCCEEDED`, or the order later expires (15 minutes) and order-service releases the stock. In the unlikely case that an order expires with a `SUCCEEDED` payment row, the payment ledger (`GET /api/payments` with `payments:read`) shows it and order-service's expiry handling decides on a refund.
 
 ## 6. Refund: success
 
@@ -216,8 +216,8 @@ sequenceDiagram
     participant PV as MockPaymentProvider
     participant DB as payment_db
 
-    OS->>IC: POST /internal/v1/payments/4a3b2c1d.../refunds 2647.00 key refund:7c9e6679...
-    IC->>IC: InternalTokenFilter + Bean Validation
+    OS->>IC: POST /internal/payments/4a3b2c1d.../refunds 2647.00 key refund:7c9e6679... (no token)
+    IC->>IC: Bean Validation
     IC->>RS: refund(paymentId, request)
     RS->>DB: SELECT * FROM refunds WHERE idempotency_key = ?
     DB-->>RS: no row
@@ -255,7 +255,7 @@ sequenceDiagram
     participant PV as MockPaymentProvider
     participant DB as payment_db
 
-    OS->>RS: POST /internal/v1/payments/{paymentId}/refunds key refund:7c9e6679...
+    OS->>RS: POST /internal/payments/{paymentId}/refunds key refund:7c9e6679...
     RS->>DB: SELECT refunds by idempotency_key
     alt refund exists for this paymentId
         RS->>DB: SELECT payment by id
@@ -316,9 +316,11 @@ sequenceDiagram
 - The rollback removes B's `refunds` row, so the ledger never shows a refund that did not happen locally.
 - In the different‑key case the mock provider was called twice. A real provider rejects the second full refund because nothing is left to refund. In production, alert on this case (WARN `Refund lost optimistic lock`).
 
-## 9. Reads: own payments and admin ledger
+## 9. Reads: own view and `payments:read` view
 
-### 9.1 Customer reads own payment
+Both reads go through gateway rule `payments-read` (`payments:read` or `payments:read:own`). The gateway validates the token, strips client-sent `X-User-*` headers and forwards `X-User-Id`, `X-User-Roles` and `X-User-Permissions` (plus `X-User-Email` / `X-User-Name` when present); `GatewayUserFilter` builds the `CurrentUser` and `PaymentController` picks the view from its permissions. There is no role or permission guard inside payment-service.
+
+### 9.1 Customer reads own payments
 
 ```mermaid
 sequenceDiagram
@@ -327,69 +329,78 @@ sequenceDiagram
     participant GW as api-gateway
     participant PC as PaymentController
     participant QS as PaymentQueryService
-    participant DB as payment_db
+    participant DB as payments store
 
-    C->>GW: GET /api/v1/payments/4a3b2c1d... (Bearer TOKEN)
-    GW->>PC: forward (JWT validated at the edge and again here)
-    PC->>PC: CurrentUserResolver, userId = sub 3f2b8c1e...
+    C->>GW: GET /api/payments/4a3b2c1d... (Bearer TOKEN)
+    GW->>GW: validate token, rule payments-read, Asha holds payments:read:own, else 401 or 403
+    GW->>PC: forward with X-User-Id 3f2b8c1e..., X-User-Permissions payments:read:own,...
+    PC->>PC: CurrentUserResolver, userId = X-User-Id 3f2b8c1e..., no payments:read
     PC->>QS: findOwnById(userId, paymentId)
-    QS->>DB: SELECT * FROM payments WHERE id = ? AND user_id = ?
-    alt no row (unknown id or another user's payment)
+    QS->>DB: payment by id, kept only if userId matches
+    alt not found (unknown id or another user's payment)
         QS--xPC: PaymentNotFoundException
         PC-->>C: 404 PAYMENT_NOT_FOUND
     else found
-        QS->>DB: SELECT * FROM refunds WHERE payment_id = ? ORDER BY created_at
-        QS-->>PC: PaymentResponse (brand and last4 only, no key)
+        QS->>DB: refunds of the payment, oldest first
+        QS-->>PC: PaymentResponse (no userId, brand and last4 only, no key)
         PC-->>C: 200 OK
     end
 
-    C->>GW: GET /api/v1/payments?orderId=7c9e6679...
-    GW->>PC: forward
-    PC->>QS: findOwnByOrder(userId, orderId)
-    QS->>DB: SELECT * FROM payments WHERE order_id = ? AND user_id = ? ORDER BY created_at DESC
-    QS->>DB: SELECT * FROM refunds WHERE payment_id IN (ids)
-    QS-->>PC: list, empty if the order is not Asha's
-    PC-->>C: 200 OK, JSON array
+    C->>GW: GET /api/payments?orderId=7c9e6679...
+    GW->>PC: forward with X-User-Id, X-User-Permissions
+    alt orderId missing
+        PC-->>C: 400 VALIDATION_FAILED (field orderId)
+    else orderId present
+        PC->>QS: findOwnByOrder(userId, orderId, page)
+        QS->>DB: payments where orderId and userId, newest first
+        QS->>QS: cut page and size slice
+        QS->>DB: refunds where paymentId in (slice ids)
+        QS-->>PC: PageResponse, empty if the order is not Asha's
+        PC-->>C: 200 OK, PageResponse
+    end
 ```
 
-### 9.2 Admin lists payments
+### 9.2 Caller with `payments:read` lists payments
 
 ```mermaid
 sequenceDiagram
     autonumber
-    actor A as Admin
+    actor A as Staff (payments:read)
     participant GW as api-gateway
-    participant AC as AdminPaymentController
+    participant PC as PaymentController
     participant QS as PaymentQueryService
     participant QR as PaymentQueryRepository
-    participant DB as payment_db
+    participant DB as payments store
 
-    A->>GW: GET /api/v1/admin/payments (status FAILED, from, to, page 0, size 20)
-    GW->>GW: JWT valid and ROLE_ADMIN or at least one permission, else 401 or 403
-    GW->>AC: forward
-    AC->>AC: @PreAuthorize hasAuthority payments:read (missing → 403 FORBIDDEN), validate AdminPaymentSearchRequest
+    A->>GW: GET /api/payments (status FAILED, from, to, page 0, size 20)
+    GW->>GW: rule payments-read, caller holds payments:read, else 401 or 403
+    GW->>PC: forward with X-User-Id, X-User-Permissions payments:read,...
     alt invalid params (bad sort field, size over 100, from not before to)
-        AC-->>A: 400 VALIDATION_FAILED with errors
+        PC-->>A: 400 VALIDATION_FAILED with errors
     else valid
-        AC->>QS: search(request)
+        PC->>PC: CurrentUser.hasPermission(PAYMENTS_READ) is true
+        PC->>QS: search(request)
         par page
-            QS->>QR: search(criteria, pageable)
-            QR->>DB: SELECT ... WHERE status = ? AND created_at range ORDER BY created_at DESC, id DESC LIMIT 20 OFFSET 0
+            QS->>QR: search(criteria, sort, page)
+            QR->>DB: payments matching filters, sorted, offset and limit
         and count
             QS->>QR: count(criteria)
-            QR->>DB: SELECT COUNT(*) FROM payments WHERE same filters
+            QR->>DB: count with the same filters
         end
         QS->>QS: Mono.zip(page, count)
-        QS->>DB: SELECT * FROM refunds WHERE payment_id IN (page ids)
-        QS-->>AC: PageResponse of AdminPaymentResponse
-        AC-->>A: 200 OK
+        QS->>DB: refunds where paymentId in (page ids)
+        QS-->>PC: PageResponse of PaymentResponse (with userId)
+        PC-->>A: 200 OK
     end
 ```
 
+`GET /api/payments/{paymentId}` with `payments:read` follows the same pattern: `PaymentController.getById` calls `findById(paymentId)` with no ownership filter and the response includes `userId`.
+
 **Notes**
-- Ownership is part of the SQL `WHERE` clause on every customer read. The admin endpoint has no ownership filter but requires the `payments:read` permission (`@PreAuthorize("hasAuthority('payments:read')")`), held by system `ADMIN` and by any custom role granted it (e.g. `SUPPORT_AGENT`). The gateway only checks that the caller has `ROLE_ADMIN` or at least one permission.
+- Ownership is part of the query on every own-view read. The `payments:read` view has no ownership filter. Whether a caller may reach the endpoint at all is gateway rule `payments-read`; `payments:read` is held by system `ADMIN` and by any custom role granted it (e.g. `SUPPORT_AGENT`).
+- Payment-service trusts the `X-User-*` headers as they arrive; it validates no token. The protection is that only the gateway can reach it (`server.address: 127.0.0.1`, or a private network where only the gateway is exposed) and the gateway strips client-sent `X-User-*` headers. `X-User-Permissions` without `X-User-Id` is ignored, so such a call gets `401 UNAUTHORIZED`.
 - Refunds are fetched with one `IN (…)` query per page, never one query per payment.
-- `idx_payments_status_created_at` serves the status + date range filter. `idx_payments_order_id` serves the customer's by‑order list.
+- The status + date range index serves the ledger filters. The `orderId` + `userId` + `createdAt` index serves the own by‑order list.
 
 ## 10. Payment status state machine
 
@@ -407,9 +418,9 @@ stateDiagram-v2
 
 | From | To | Trigger | Guard | Side effects |
 |---|---|---|---|---|
-| — | `SUCCEEDED` | `POST /internal/v1/payments` | Provider approved | Insert row with brand/last4 or masked UPI, `payments_succeeded_total` +1 |
-| — | `FAILED` | `POST /internal/v1/payments` | Provider declined | Insert row with `failure_code`/`failure_reason`, WARN log, `payments_failed_total{failureCode}` +1 |
-| `SUCCEEDED` | `REFUNDED` | `POST /internal/v1/payments/{id}/refunds` | Amount = `amount − refunded_amount`, `@Version` matches | Insert `refunds` row, set `refunded_amount`, `refunded_at`, `refunds_total` +1 |
+| — | `SUCCEEDED` | `POST /internal/payments` | Provider approved | Insert row with brand/last4 or masked UPI, `payments_succeeded_total` +1 |
+| — | `FAILED` | `POST /internal/payments` | Provider declined | Insert row with `failure_code`/`failure_reason`, WARN log, `payments_failed_total{failureCode}` +1 |
+| `SUCCEEDED` | `REFUNDED` | `POST /internal/payments/{id}/refunds` | Amount = `amount − refunded_amount`, `@Version` matches | Insert `refunds` row, set `refunded_amount`, `refunded_at`, `refunds_total` +1 |
 | `FAILED` / `REFUNDED` | anything | refund | — | `409 REFUND_NOT_ALLOWED` |
 
 There is no `PENDING` state: the row is written only once the provider has answered ([README rule 7](README.md#7-business-rules)).

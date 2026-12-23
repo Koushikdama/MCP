@@ -115,7 +115,7 @@ classDiagram
         +boolean destructive
     }
     class ToolAccessRules {
-        <<shopmcp-common>>
+        <<support>>
         -Map~String,ToolRequirement~ RULES
         +requirementFor(String toolName)$ Optional~ToolRequirement~
         +isAllowed(String toolName, Set~String~ roles, Set~String~ permissions)$ boolean
@@ -256,7 +256,7 @@ classDiagram
 | `ToolErrorMapper` | `GatewayException` → `ToolError` using the table in [01-tools-catalog §4](01-tools-catalog.md#4-error-mapping-gateway--tool-error). `TimeoutException`, `WebClientRequestException` (connect), `CallNotPermittedException` (circuit open) → `DOWNSTREAM_*`. Anything else → `INTERNAL_ERROR` (logged at ERROR with stack trace, never returned) | Passes `errors[]` and `unavailableItems` through as `details` |
 | `ToolResultFormatter` | Builds compact JSON text content. Enforces ≤ 10 items and the 6,000‑char cap, masks phones and GSTINs | `CallToolResult.builder().addTextContent(json).isError(false).build()` ⚠️ VERIFY builder method names |
 | `IdempotencyKeyFactory` | UUIDv5 from `userId:chatMessageId:tool:orderId`. Fallback name when there's no message id | JUG `Generators.nameBasedGenerator(UUID ns)` |
-| `GatewayClient` | WebClient wrapper: sets `Authorization` (from context), `X-Correlation-Id`, `Idempotency-Key` (when given), `Accept: application/json`. Timeouts (read 5 s / write 10 s), retry policy, circuit breaker `gateway`. Non‑2xx → reads body as `ProblemDto` → `GatewayException(status, problem, Retry-After)` | Does **not** send `X-Internal-Token` or `X-User-Id`. Logs method, path template, status, duration. Never logs headers |
+| `GatewayClient` | WebClient wrapper: sets `Authorization` (from context), `X-Correlation-Id`, `Idempotency-Key` (when given), `Accept: application/json`. Timeouts (read 5 s / write 10 s), retry policy, circuit breaker `gateway`. Non‑2xx → reads body as `ProblemDto` → `GatewayException(status, problem, Retry-After)` | Does **not** send `X-User-*` headers (the gateway strips them and sets its own from the JWT). Logs method, path template, status, duration. Never logs headers |
 | `GatewayClientConfig` | Builds the WebClient. `lb://` base URL → `@LoadBalanced` builder; `http(s)://` → plain builder. Connect timeout 1 s | Both builders are local beans, not the shopmcp-common internal one |
 
 ## 3. DTO catalog
@@ -282,19 +282,19 @@ classDiagram
 
 | Record | Fields | Endpoint |
 |---|---|---|
-| `AddCartItemBody` | `productId`, `quantity` | `POST /api/v1/cart/items` |
-| `UpdateCartItemBody` | `quantity` | `PATCH /api/v1/cart/items/{productId}` |
-| `CheckoutBody` | `addressId`, `note` | `POST /api/v1/orders/checkout` |
-| `PayOrderBody` | `method`, `cardToken`, `upiId` | `POST /api/v1/orders/{id}/pay` |
-| `CancelOrderBody` | `reason` | `POST /api/v1/orders/{id}/cancel` |
-| `ApplyVendorBody` | as `ApplyVendorInput` | `POST /api/v1/vendors/apply` |
-| `RestockBody` | `quantity`, `note` | `POST /api/v1/vendor/inventory/{productId}/restock` |
-| `ShipItemBody` | `carrier`, `trackingNumber` | `POST /api/v1/vendor/orders/{o}/items/{i}/ship` |
-| `UserStatusBody` | `status`, `reason` | `PATCH /api/v1/admin/users/{id}/status` |
-| `VendorReasonBody` | `reason` | `POST /api/v1/admin/vendors/{id}/reject` |
-| `CreateRoleBody` | `name`, `description`, `permissions` | `POST /api/v1/admin/roles` |
-| `UpdateRoleBody` | `description`, `permissions` (full replacement) | `PUT /api/v1/admin/roles/{roleId}` |
-| `AssignRoleBody` | `role`, `action` | `PATCH /api/v1/admin/users/{userId}/roles` |
+| `AddCartItemBody` | `productId`, `quantity` | `POST /api/cart/items` |
+| `UpdateCartItemBody` | `quantity` | `PATCH /api/cart/items/{productId}` |
+| `CheckoutBody` | `addressId`, `note` | `POST /api/orders/checkout` |
+| `PayOrderBody` | `method`, `cardToken`, `upiId` | `POST /api/orders/{id}/pay` |
+| `CancelOrderBody` | `reason` | `POST /api/orders/{id}/cancel` |
+| `ApplyVendorBody` | as `ApplyVendorInput` | `POST /api/vendors/apply` |
+| `RestockBody` | `quantity`, `note` | `POST /api/vendor/inventory/{productId}/restock` |
+| `ShipItemBody` | `carrier`, `trackingNumber` | `POST /api/vendor/orders/{o}/items/{i}/ship` |
+| `UserStatusBody` | `status`, `reason` | `PATCH /api/admin/users/{id}/status` |
+| `VendorReasonBody` | `reason` | `POST /api/admin/vendors/{id}/reject` |
+| `CreateRoleBody` | `name`, `description`, `permissions` | `POST /api/admin/roles` |
+| `UpdateRoleBody` | `description`, `permissions` (full replacement) | `PUT /api/admin/roles/{roleId}` |
+| `AssignRoleBody` | `role`, `action` | `PATCH /api/admin/users/{userId}/roles` |
 
 ### 3.4 Gateway response DTOs (client side, tolerant: `@JsonIgnoreProperties(ignoreUnknown = true)`)
 

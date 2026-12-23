@@ -11,52 +11,44 @@ classDiagram
     direction LR
 
     class CategoryController {
-        <<RestController /api/v1/categories>>
+        <<RestController /api/categories>>
         -CategoryService categoryService
         +listTree() Flux~CategoryResponse~
         +getById(String categoryId) Mono~CategoryResponse~
     }
     class ProductController {
-        <<RestController /api/v1/products>>
+        <<RestController /api/products>>
         -ProductQueryService productQueryService
+        -CatalogViewerResolver catalogViewerResolver
         +search(ProductSearchCriteria criteria) Mono~PageResponse~ProductSummaryResponse~~
         +getById(String productId) Mono~ProductDetailResponse~
     }
-    class VendorProductController {
-        <<RestController /api/v1/vendor/products>>
-        -VendorProductService vendorProductService
-        -CurrentUserResolver currentUser
-        +list(VendorProductSearchCriteria criteria) Mono~PageResponse~ManagedProductSummaryResponse~~
+    note for ProductController "Viewer: everything with products:read,\nowner of the own store with store:manage,\notherwise public only"
+    class ProductManagementController {
+        <<RestController /api/products>>
+        -ProductManagementService productManagementService
+        -CurrentUserResolver currentUserResolver
         +create(CreateProductRequest request) Mono~ResponseEntity~ManagedProductResponse~~
         +update(String productId, UpdateProductRequest request) Mono~ManagedProductResponse~
         +changeStatus(String productId, UpdateProductStatusRequest request) Mono~ManagedProductResponse~
     }
-    class VendorProductImageController {
-        <<RestController /api/v1/vendor/products/id/images>>
+    class ProductImageController {
+        <<RestController /api/products/id/images>>
         -ProductImageService productImageService
         -CurrentUserResolver currentUser
         +upload(String productId, Mono~FilePart~ file, String altText) Mono~ResponseEntity~ProductImageResponse~~
         +delete(String productId, String imageId) Mono~ResponseEntity~Void~~
         +setPrimary(String productId, String imageId) Mono~ProductImageResponse~
     }
-    class AdminCategoryController {
-        <<RestController /api/v1/admin/categories>>
+    class CategoryManagementController {
+        <<RestController /api/categories>>
         -CategoryService categoryService
         +create(CreateCategoryRequest request) Mono~ResponseEntity~CategoryResponse~~
         +update(String categoryId, UpdateCategoryRequest request) Mono~CategoryResponse~
         +delete(String categoryId) Mono~ResponseEntity~Void~~
     }
-    note for AdminCategoryController "PreAuthorize hasAuthority categories:manage\non create, update, delete"
-    class AdminProductController {
-        <<RestController /api/v1/admin/products>>
-        -AdminProductService adminProductService
-        -CurrentUserResolver currentUser
-        +search(AdminProductSearchCriteria criteria) Mono~PageResponse~ManagedProductSummaryResponse~~
-        +changeStatus(String productId, UpdateProductStatusRequest request) Mono~ManagedProductResponse~
-    }
-    note for AdminProductController "PreAuthorize hasAuthority:\nsearch = products:read\nchangeStatus = products:moderate"
     class InternalProductController {
-        <<RestController /internal/v1/products>>
+        <<RestController /internal/products>>
         -InternalProductService internalProductService
         +batch(ProductBatchRequest request) Flux~ProductSnapshotResponse~
         +updateVisibility(String vendorId, UpdateVendorVisibilityRequest request) Mono~VisibilityUpdateResponse~
@@ -73,11 +65,27 @@ classDiagram
         +breadcrumb(Category category) Mono~List~CategoryRefResponse~~
     }
     class ProductQueryService {
-        +search(ProductSearchCriteria criteria) Mono~PageResponse~ProductSummaryResponse~~
-        +findVisibleById(String productId) Mono~ProductDetailResponse~
+        +search(ProductSearchCriteria criteria, CatalogViewer viewer) Mono~PageResponse~ProductSummaryResponse~~
+        +findById(String productId, CatalogViewer viewer) Mono~ProductDetailResponse~
     }
-    class VendorProductService {
-        +list(CurrentUser user, VendorProductSearchCriteria criteria) Mono~PageResponse~ManagedProductSummaryResponse~~
+    class CatalogViewerResolver {
+        -CurrentUserResolver currentUserResolver
+        -VendorContextService vendorContextService
+        +forSearch(String vendorId) Mono~CatalogViewer~
+        +forDetail() Mono~CatalogViewer~
+    }
+    class CatalogViewer {
+        <<record>>
+        +boolean seesEverything
+        +String ownVendorId
+        +viewOf(String vendorId) CatalogView
+    }
+    class CatalogView {
+        <<enumeration>>
+        PUBLIC
+        FULL
+    }
+    class ProductManagementService {
         +create(CurrentUser user, CreateProductRequest request) Mono~ManagedProductResponse~
         +update(CurrentUser user, String productId, UpdateProductRequest request) Mono~ManagedProductResponse~
         +changeStatus(CurrentUser user, String productId, UpdateProductStatusRequest request) Mono~ManagedProductResponse~
@@ -87,9 +95,8 @@ classDiagram
         +delete(CurrentUser user, String productId, String imageId) Mono~Void~
         +setPrimary(CurrentUser user, String productId, String imageId) Mono~ProductImageResponse~
     }
-    class AdminProductService {
-        +search(AdminProductSearchCriteria criteria) Mono~PageResponse~ManagedProductSummaryResponse~~
-        +changeStatus(CurrentUser admin, String productId, UpdateProductStatusRequest request) Mono~ManagedProductResponse~
+    class ProductModerationService {
+        +changeStatus(CurrentUser moderator, String productId, UpdateProductStatusRequest request) Mono~ManagedProductResponse~
     }
     class InternalProductService {
         +findSnapshots(ProductBatchRequest request) Flux~ProductSnapshotResponse~
@@ -97,23 +104,30 @@ classDiagram
     }
 
     CategoryController --> CategoryService
-    AdminCategoryController --> CategoryService
+    CategoryManagementController --> CategoryService
     ProductController --> ProductQueryService
-    VendorProductController --> VendorProductService
-    VendorProductImageController --> ProductImageService
-    AdminProductController --> AdminProductService
+    ProductController --> CatalogViewerResolver
+    CatalogViewerResolver ..> CatalogViewer
+    ProductQueryService ..> CatalogViewer
+    CatalogViewer ..> CatalogView
+    ProductManagementController --> ProductManagementService
+    ProductManagementService --> ProductModerationService
+    ProductImageController --> ProductImageService
     InternalProductController --> InternalProductService
 ```
 
-> **Method security on admin controllers** (permission-based, see [07-roles-and-permissions.md §3](../01-cross-cutting/07-roles-and-permissions.md#3-permission-catalog-master-list)):
+> **No method security in the service.** Access is decided by the API gateway rule table (see [07-roles-and-permissions.md §3](../01-cross-cutting/07-roles-and-permissions.md#3-permission-catalog-master-list)); `SecurityConfig` is permit-all and ArchUnit forbids `@PreAuthorize` and controllers named `Admin*` or `Vendor*`.
 >
-> | Controller method | Annotation |
+> | Controller method | Gateway rule |
 > |---|---|
-> | `AdminCategoryController.create` / `update` / `delete` | `@PreAuthorize("hasAuthority('categories:manage')")` |
-> | `AdminProductController.search` | `@PreAuthorize("hasAuthority('products:read')")` |
-> | `AdminProductController.changeStatus` | `@PreAuthorize("hasAuthority('products:moderate')")` |
+> | `CategoryController.*`, `ProductController.*` | gateway rule `catalog-public` (the service widens the product view when `products:read` is forwarded in `X-User-Permissions`, and for the caller's own store when `store:manage` is forwarded) |
+> | `CategoryManagementController.create` / `update` / `delete` | gateway rule `categories-manage` (`categories:manage`) |
+> | `ProductManagementController.create` | gateway rule `product-create` (`store:manage`) |
+> | `ProductManagementController.update` | gateway rule `product-update` (`store:manage`) |
+> | `ProductManagementController.changeStatus` | gateway rule `product-status` (`products:moderate` or `store:manage`); `ProductManagementService` applies moderation rules with `products:moderate`, otherwise owner rules, otherwise `403 FORBIDDEN` |
+> | `ProductImageController.*` | gateway rule `product-images` (`store:manage`); the service scopes every query to the caller's own vendor |
 >
-> Vendor controllers keep `@PreAuthorize("hasRole('VENDOR')")`. `SecurityConfig` keeps `/api/v1/admin/**` at `.authenticated()` (the gateway already requires `ROLE_ADMIN` or at least one permission); the annotation is the source of truth.
+> Forwarded permissions come from the gateway's `X-User-Permissions` header and are read through `CurrentUserResolver.permissions()` (the Reactor-context copy, present even without `X-User-Id`) or `CurrentUser.permissions()` (only when `X-User-Id` is present). See §1.6. `store:manage` is not a delegable `Permission`, so the service compares the string through the package-private `StorePermission.STORE_MANAGE`.
 
 ### 1.2 Services → repositories and clients
 
@@ -122,9 +136,10 @@ classDiagram
     direction LR
 
     class ProductQueryService
-    class VendorProductService
+    class CatalogViewerResolver
+    class ProductManagementService
     class ProductImageService
-    class AdminProductService
+    class ProductModerationService
     class InternalProductService
     class CategoryService
 
@@ -210,14 +225,17 @@ classDiagram
     ProductQueryService --> VendorClient
     ProductQueryService --> InventoryClient
 
-    VendorProductService --> VendorContextService
-    VendorProductService --> CategoryService
-    VendorProductService --> ProductRepository
-    VendorProductService --> ProductQueryRepository
-    VendorProductService --> ProductAttributeRepository
-    VendorProductService --> ProductImageRepository
-    VendorProductService --> InventoryClient
-    VendorProductService --> SlugGenerator
+    CatalogViewerResolver --> VendorContextService
+
+    ProductManagementService --> VendorContextService
+    ProductManagementService --> ProductModerationService
+    ProductManagementService --> CategoryService
+    ProductManagementService --> ProductRepository
+    ProductManagementService --> ProductQueryRepository
+    ProductManagementService --> ProductAttributeRepository
+    ProductManagementService --> ProductImageRepository
+    ProductManagementService --> InventoryClient
+    ProductManagementService --> SlugGenerator
 
     ProductImageService --> VendorContextService
     ProductImageService --> ImageValidator
@@ -225,9 +243,8 @@ classDiagram
     ProductImageService --> ProductImageRepository
     ProductImageService --> ImageStorageClient
 
-    AdminProductService --> ProductQueryRepository
-    AdminProductService --> ProductRepository
-    AdminProductService --> VendorClient
+    ProductModerationService --> ProductRepository
+    ProductModerationService --> CategoryService
 
     InternalProductService --> ProductRepository
     InternalProductService --> ProductImageRepository
@@ -413,16 +430,16 @@ classDiagram
     direction TB
 
     class ShopException {
-        <<shopmcp-common>>
+        <<support>>
         -String code
         -HttpStatus status
         +ShopException(String code, HttpStatus status, String message)
     }
     class DownstreamUnavailableException {
-        <<shopmcp-common 503>>
+        <<support 503>>
     }
     class DownstreamTimeoutException {
-        <<shopmcp-common 504>>
+        <<support 504>>
     }
     class ProductNotFoundException {
         <<404>>
@@ -481,6 +498,90 @@ classDiagram
     ShopException <|-- ImageStorageException
 ```
 
+### 1.6 Security (gateway trust)
+
+The service validates no JWT and no shared secret. The api-gateway authenticates the caller, strips client-sent `X-User-*` headers and sets them itself; `GatewayUserFilter` (a plain `WebFilter`, order `HIGHEST_PRECEDENCE + 20`, registered in `SecuritySupportConfig`) turns them into the security context. `/internal/**` is protected by the network (`server.address: 127.0.0.1`), not by a token.
+
+```mermaid
+classDiagram
+    direction LR
+
+    class SecurityConfig {
+        <<Configuration>>
+        +securityWebFilterChain(ServerHttpSecurity http, ShopSecurity shopSecurity) SecurityWebFilterChain
+    }
+    note for SecurityConfig "anyExchange().permitAll()"
+    class ShopSecurity {
+        -ProblemDetailAuthenticationEntryPoint entryPoint
+        -ProblemDetailAccessDeniedHandler accessDeniedHandler
+        +stateless(ServerHttpSecurity http) ServerHttpSecurity
+    }
+    class SecuritySupportConfig {
+        <<Configuration>>
+        +currentUserResolver() CurrentUserResolver
+        +gatewayUserFilter() GatewayUserFilter
+        +shopSecurity(...) ShopSecurity
+    }
+    class GatewayUserFilter {
+        <<WebFilter, Ordered>>
+        +ORDER = HIGHEST_PRECEDENCE + 20
+        +filter(ServerWebExchange exchange, WebFilterChain chain) Mono~Void~
+    }
+    class GatewayHeaders {
+        <<final>>
+        +USER_ID = "X-User-Id"
+        +USER_EMAIL = "X-User-Email"
+        +USER_NAME = "X-User-Name"
+        +USER_ROLES = "X-User-Roles"
+        +USER_PERMISSIONS = "X-User-Permissions"
+    }
+    class GatewayAuthentication {
+        <<AbstractAuthenticationToken>>
+        -CurrentUser user
+        +getPrincipal() CurrentUser
+        +getName() String
+    }
+    class GatewayPermissions {
+        <<final>>
+        +withPermissions(Context context, Set~String~ permissions)$ Context
+        +current()$ Mono~Set~String~~
+    }
+    class CurrentUser {
+        <<record>>
+        +String userId
+        +String email
+        +String name
+        +Set~String~ roles
+        +Set~String~ permissions
+        +hasPermission(Permission permission) boolean
+        +isAdmin() boolean
+        +isVendor() boolean
+    }
+    class CurrentUserResolver {
+        +currentUser() Mono~CurrentUser~
+        +optionalCurrentUser() Mono~CurrentUser~
+        +currentUserId() Mono~String~
+        +permissions() Mono~Set~String~~
+        +hasPermission(Permission permission) Mono~Boolean~
+    }
+
+    SecurityConfig --> ShopSecurity
+    SecuritySupportConfig ..> GatewayUserFilter
+    GatewayUserFilter ..> GatewayHeaders
+    GatewayUserFilter ..> GatewayAuthentication : X-User-Id present
+    GatewayUserFilter ..> GatewayPermissions : always
+    GatewayAuthentication --> CurrentUser
+    CurrentUserResolver ..> GatewayPermissions
+    CurrentUserResolver ..> CurrentUser
+```
+
+| Class | Behaviour |
+|---|---|
+| `GatewayUserFilter` | Reads `X-User-Permissions` (comma-split, trimmed) and **always** writes it to the Reactor context through `GatewayPermissions`, even when `X-User-Id` is missing. Only when `X-User-Id` is non-blank does it build a `CurrentUser` (`X-User-Email` / `X-User-Name` URL-decoded as UTF-8, `X-User-Roles` comma-split) and put a `GatewayAuthentication` into the security context. No `X-User-Id` → anonymous |
+| `GatewayAuthentication` | Authenticated token whose principal is the `CurrentUser`; authorities are `ROLE_<role>` for each entry of `X-User-Roles`; `getName()` is the `userId`, which `InternalWebClientFactory` forwards as `X-User-Id` on outgoing calls |
+| `CurrentUserResolver` | `currentUser()` → `401 UNAUTHORIZED` ProblemDetail when there is no gateway user; `permissions()` reads the Reactor-context set (so `products:read` without `X-User-Id` still widens the catalog view in `CatalogViewerResolver`), while writes use `CurrentUser.permissions()` |
+| `ShopSecurity` / `SecurityConfig` | Stateless chain: CSRF, HTTP Basic, form login and logout off, no session repository or request cache, ProblemDetail entry point and access-denied handler, `anyExchange().permitAll()`. No `oauth2ResourceServer`, no JWT decoder, no token filter |
+
 ## 2. DTO catalog
 
 All DTOs are Java **records**. Request DTOs never contain `id`, `vendorId`, `status` (except the status-change DTO), `vendorActive`, `currency`, `slug` (products), `createdAt`, or `version`. This blocks mass assignment. Responses omit `null` fields (`non_null`) **except** the availability fields marked `@JsonInclude(ALWAYS)`, which must show an explicit `null` when inventory is degraded.
@@ -519,7 +620,7 @@ public record ProductAttributeRequest(
     @NotBlank @Size(max = 100) String value
 ) {}
 
-public record UpdateProductStatusRequest(                 // vendor and admin
+public record UpdateProductStatusRequest(                 // both branches of PATCH /api/products/{productId}/status
     @NotNull ProductStatus status,
     @Size(max = 500) String reason                        // optional, logged for audit only
 ) {}
@@ -546,33 +647,15 @@ public record UpdateCategoryRequest(                      // PUT = full replacem
 // ---------- Query parameter records (bound with @Valid @ModelAttribute) ----------
 @ValidPriceRange                                          // minPrice <= maxPrice when both present
 public record ProductSearchCriteria(
-    @Size(min = 2, max = 100) String q,
+    @Size(min = 2, max = 100) String q,                   // public: catalog tokens; FULL view: name, brand or SKU
+    ProductStatus status,                                 // FULL view only (products:read, or own vendorId with store:manage)
     @UUID String categoryId,
-    @UUID String vendorId,
+    @UUID String vendorId,                                // own vendorId + store:manage → owner view of the own store
     @DecimalMin("0.00") @Digits(integer = 10, fraction = 2) BigDecimal minPrice,
     @DecimalMin("0.00") @Digits(integer = 10, fraction = 2) BigDecimal maxPrice,
     @Min(0) Integer page,                                 // null → 0
     @Min(1) @Max(100) Integer size,                       // null → 20
-    @Pattern(regexp = "^(price|createdAt|name)(,(asc|desc))?$") String sort   // null → "createdAt,desc"
-) {}
-
-public record VendorProductSearchCriteria(
-    @Size(min = 2, max = 100) String q,                   // name or SKU
-    ProductStatus status,
-    @UUID String categoryId,
-    @Min(0) Integer page,
-    @Min(1) @Max(100) Integer size,
-    @Pattern(regexp = "^(createdAt|updatedAt|name|price)(,(asc|desc))?$") String sort
-) {}
-
-public record AdminProductSearchCriteria(
-    @Size(min = 2, max = 100) String q,                   // name, brand or SKU
-    ProductStatus status,
-    @UUID String vendorId,
-    @UUID String categoryId,
-    @Min(0) Integer page,
-    @Min(1) @Max(100) Integer size,
-    @Pattern(regexp = "^(createdAt|updatedAt|name|price)(,(asc|desc))?$") String sort
+    @Pattern(regexp = "^(createdAt|updatedAt|name|price)(,(asc|desc))?$") String sort   // null → "createdAt,desc"; updatedAt only in the FULL view
 ) {}
 
 // ---------- Internal ----------
@@ -593,20 +676,19 @@ public record UpdateVendorVisibilityRequest(
 
 | Record | Fields | Used by |
 |---|---|---|
-| `ProductSummaryResponse` | `id, name, slug, brand, price, mrp, currency, discountPercent (Integer), primaryImageUrl, category (CategoryRefResponse), vendor (VendorRefResponse), inStock (Boolean, @JsonInclude(ALWAYS))` | Public search |
-| `ProductDetailResponse` | `id, sku, name, slug, description, brand, price, mrp, currency, discountPercent, category (CategoryRefResponse), breadcrumb (List<CategoryRefResponse>), vendor (VendorRefResponse), images (List<ProductImageResponse>), attributes (List<ProductAttributeResponse>), availability (AvailabilityResponse), createdAt, updatedAt` | Public detail |
-| `ManagedProductSummaryResponse` | `id, vendorId, vendor (VendorRefResponse, admin list only), sku, name, slug, brand, price, mrp, currency, status, vendorActive, category (CategoryRefResponse), primaryImageUrl, createdAt, updatedAt` | Vendor list, admin list |
-| `ManagedProductResponse` | `id, vendorId, sku, name, slug, description, brand, price, mrp, currency, status, vendorActive, category (CategoryRefResponse), images, attributes, inventory (InventoryInfoResponse, create only), version, createdAt, updatedAt` | Vendor create, update, status; admin status |
+| `ProductSummaryResponse` | `id, name, slug, brand, price, mrp, currency, discountPercent (Integer), primaryImageUrl, category (CategoryRefResponse), vendor (VendorRefResponse), inStock (Boolean, @JsonInclude(ALWAYS))`, plus the managed fields `vendorId, sku, status, vendorActive (Boolean), createdAt, updatedAt`, which are `null` (and therefore omitted) in the public view | `GET /api/products` (public and FULL view; FULL also for the owner listing their own `vendorId`) |
+| `ProductDetailResponse` | `id, sku, name, slug, description, brand, price, mrp, currency, discountPercent, category (CategoryRefResponse), breadcrumb (List<CategoryRefResponse>), vendor (VendorRefResponse), images (List<ProductImageResponse>), attributes (List<ProductAttributeResponse>), availability (AvailabilityResponse), createdAt, updatedAt`, plus the managed fields `vendorId, status, vendorActive (Boolean)`, omitted in the public view | `GET /api/products/{productId}` (public and FULL view; FULL also for the owning store) |
+| `ManagedProductResponse` | `id, vendorId, sku, name, slug, description, brand, price, mrp, currency, status, vendorActive, category (CategoryRefResponse), images, attributes, inventory (InventoryInfoResponse, create only), version, createdAt, updatedAt` | `POST /api/products`, `PUT /api/products/{productId}`, `PATCH /api/products/{productId}/status` |
 | `ProductImageResponse` | `id, url, contentType, sizeBytes, altText, primary, displayOrder, createdAt` | Detail, upload, set primary |
 | `ProductAttributeResponse` | `name, value` | Detail, managed product |
-| `CategoryResponse` | `id, parentId, name, slug, description, displayOrder, active, children (List<CategoryResponse>), breadcrumb (List<CategoryRefResponse>, single-category GET only), createdAt, updatedAt` | Categories (public + admin) |
+| `CategoryResponse` | `id, parentId, name, slug, description, displayOrder, active, children (List<CategoryResponse>), breadcrumb (List<CategoryRefResponse>, single-category GET only), createdAt, updatedAt` | Categories (public + management) |
 | `CategoryRefResponse` | `id, name, slug` | Breadcrumbs, product category |
-| `VendorRefResponse` | `id, storeName` (storeName omitted when vendor-service is degraded) | Search, detail, admin list |
+| `VendorRefResponse` | `id, storeName` (storeName omitted when vendor-service is degraded) | Search, detail |
 | `AvailabilityResponse` | `availableQuantity (Integer), inStock (Boolean)`, both `@JsonInclude(ALWAYS)` | Detail |
 | `InventoryInfoResponse` | `availableQuantity, reservedQuantity, lowStockThreshold` | Create response |
 | `ProductSnapshotResponse` | `id, vendorId, sku, name, price, currency, status, purchasable, primaryImageUrl` (exactly the `ProductSnapshotDto` contract) | Internal batch |
 | `VisibilityUpdateResponse` | `updatedCount (int)` | Internal visibility |
-| `PageResponse<T>` | from `shopmcp-common`: `content, page, size, totalElements, totalPages, first, last` | All lists |
+| `PageResponse<T>` | the service's own `dto/response/PageResponse`: `content, page, size, totalElements, totalPages, first, last` | All lists |
 
 `discountPercent` = `floor((mrp − price) / mrp × 100)`, omitted when `mrp == price`.
 
@@ -614,11 +696,11 @@ public record UpdateVendorVisibilityRequest(
 
 | Record | Fields | Remote endpoint |
 |---|---|---|
-| `VendorSummaryDto` | `id, userId, storeName, status` | vendor `GET /internal/v1/vendors/by-user/{userId}`, `POST /internal/v1/vendors/batch` |
+| `VendorSummaryDto` | `id, userId, storeName, status` | vendor `GET /internal/vendors/by-user/{userId}`, `POST /internal/vendors/batch` |
 | `VendorBatchRequestDto` | `vendorIds (List<String>, max 100)` | vendor batch |
-| `CreateInventoryRequestDto` | `productId, vendorId, initialQuantity, lowStockThreshold` | inventory `POST /internal/v1/inventory` |
+| `CreateInventoryRequestDto` | `productId, vendorId, initialQuantity, lowStockThreshold` | inventory `POST /internal/inventory` |
 | `InventoryDto` | `productId, vendorId, availableQuantity, reservedQuantity, lowStockThreshold` | inventory create response |
-| `AvailabilityRequestDto` | `productIds (List<String>, max 100)` | inventory `POST /internal/v1/inventory/availability` |
+| `AvailabilityRequestDto` | `productIds (List<String>, max 100)` | inventory `POST /internal/inventory/availability` |
 | `AvailabilityDto` | `productId, availableQuantity, inStock` | inventory availability response |
 | `StoreImageCommand` | `path, content (byte[]), commitMessage` | input to `ImageStorageClient.store` |
 | `StoredImage` | `path, sha, url` | output of `ImageStorageClient.store` |
@@ -630,12 +712,12 @@ public record UpdateVendorVisibilityRequest(
 
 | Record | Package | Fields | Purpose |
 |---|---|---|---|
-| `ProductFilter` | `repository` | `q, categoryIds, vendorId, statuses, vendorActive, minPrice, maxPrice` | One filter type for public, vendor and admin search. Services build it, `ProductQueryRepository` turns it into SQL |
+| `ProductFilter` | `repository` | `q, categoryIds, vendorId, statuses, vendorActive, minPrice, maxPrice` | One filter type for public, vendor and FULL-view search. Services build it, `ProductQueryRepository` turns it into SQL |
 | `ValidatedImage` | `service` | `type (ImageType), bytes (byte[])` | Output of `ImageValidator` |
 
 ## 3. Exceptions
 
-All extend `ShopException` from `shopmcp-common`, and `GlobalExceptionHandler` turns them into RFC 9457 Problem Details.
+All extend the service's own `exception/ShopException`, and `GlobalExceptionHandler` turns them into RFC 9457 Problem Details.
 
 | Exception | Code | HTTP | Thrown when |
 |---|---|---|---|
@@ -646,7 +728,7 @@ All extend `ShopException` from `shopmcp-common`, and `GlobalExceptionHandler` t
 | `CategoryDepthExceededException` | `CATEGORY_DEPTH_EXCEEDED` | 400 | Parent is not top-level; giving a parent to a category that has children; self-parent |
 | `CategoryNotLeafException` | `VALIDATION_FAILED` | 400 | Product create/update targets a category that has children (`errors[0].field = "categoryId"`) |
 | `SkuAlreadyExistsException` | `SKU_ALREADY_EXISTS` | 409 | `(vendor_id, sku)` exists (pre-check or `DuplicateKeyException`) |
-| `VendorNotActiveException` | `VENDOR_NOT_ACTIVE` | 403 | Resolved vendor not `APPROVED`, or vendor-service returns `404 VENDOR_NOT_FOUND` for a `VENDOR`-role user |
+| `VendorNotActiveException` | `VENDOR_NOT_ACTIVE` | 403 | Resolved vendor not `APPROVED`, or vendor-service returns `404 VENDOR_NOT_FOUND` for the caller (writes only; reads fall back to the public view) |
 | `InvalidImageException` | `INVALID_IMAGE` | 400 | Missing `file` part, empty file, magic bytes not JPEG/PNG/WEBP |
 | `ImageTooLargeException` | `IMAGE_TOO_LARGE` | 413 | More than 2,097,152 bytes (`DataBufferLimitException` is mapped to this) |
 | `ImageLimitReachedException` | `IMAGE_LIMIT_REACHED` | 409 | Product already has 8 images (checked before upload and re-checked under a row lock) |
@@ -655,7 +737,7 @@ All extend `ShopException` from `shopmcp-common`, and `GlobalExceptionHandler` t
 | `DownstreamUnavailableException` (common) | `DOWNSTREAM_UNAVAILABLE` | 503 | vendor/inventory connect error, 5xx, open circuit (on paths that cannot degrade) |
 | `DownstreamTimeoutException` (common) | `DOWNSTREAM_TIMEOUT` | 504 | vendor/inventory timeout (on paths that cannot degrade) |
 
-**Common codes also produced here:** `VALIDATION_FAILED` (Bean Validation, invalid `sort`), `MALFORMED_REQUEST`, `UNAUTHORIZED`, `TOKEN_EXPIRED`, `FORBIDDEN` (missing `VENDOR` role, or caller lacks the admin endpoint's permission), `INVALID_INTERNAL_TOKEN`, `INTERNAL_ERROR`.
+**Common codes also produced here:** `VALIDATION_FAILED` (Bean Validation, invalid `sort`), `MALFORMED_REQUEST`, `UNAUTHORIZED` (an endpoint needs the caller and the request has no `X-User-Id`), `FORBIDDEN` (only the status `PATCH` when neither `products:moderate` nor `store:manage` is forwarded), `INTERNAL_ERROR`. The service validates no token, so it never returns `TOKEN_EXPIRED` (only the gateway does), and there is no internal-token error code. Every other `403 FORBIDDEN` comes from the gateway rule table.
 
 **Optimistic locking:** `OptimisticLockingFailureException` on `products.version` is **not** exposed. `PUT` and `PATCH status` are full replacements of the fields they touch, so the service re-reads the row and re-applies the change **once** (`retryWhen(Retry.max(1).filter(OptimisticLockingFailureException.class::isInstance))`). A second failure becomes `INTERNAL_ERROR` and is logged at `ERROR`.
 
@@ -664,5 +746,5 @@ All extend `ShopException` from `shopmcp-common`, and `GlobalExceptionHandler` t
 | Mapper | Methods | Responsibility |
 |---|---|---|
 | `CategoryMapper` | `toResponse(Category)`, `toTree(List<Category>)`, `toRef(Category)` | Builds the two-level tree in memory from one flat query (parents sorted by `displayOrder, name`, children grouped by `parentId`) |
-| `ProductMapper` | `toSummary(Product, ProductImage primary, Category, VendorSummaryDto, AvailabilityDto)`, `toDetail(...)`, `toManagedSummary(...)`, `toManaged(Product, Category, List<ProductImage>, List<ProductAttribute>, InventoryDto)`, `toSnapshot(Product, ProductImage primary)`, `newProduct(CreateProductRequest, String vendorId)`, `applyUpdate(Product, UpdateProductRequest)`, `discountPercent(price, mrp)` | Null-safe assembly from separately loaded parts. `availability == null` → `inStock: null` (degraded). `vendor == null` → `VendorRefResponse(id, null)`. `purchasable = status == ACTIVE && vendorActive`. SKU upper-cased, `mrp` defaulted, `currency = "INR"` |
+| `ProductMapper` | `toSummary(Product, ProductImage primary, Category, VendorSummaryDto, AvailabilityDto)`, `toFullSummary(...)` (same plus the managed fields, `CatalogView.FULL`), `toDetail(...)`, `toFullDetail(...)`, `toManaged(Product, Category, List<ProductImage>, List<ProductAttribute>, InventoryDto)`, `toSnapshot(Product, ProductImage primary)`, `newProduct(CreateProductRequest, String vendorId)`, `applyUpdate(Product, UpdateProductRequest)`, `discountPercent(price, mrp)` | Null-safe assembly from separately loaded parts. `availability == null` → `inStock: null` (degraded). `vendor == null` → `VendorRefResponse(id, null)`. `purchasable = status == ACTIVE && vendorActive`. SKU upper-cased, `mrp` defaulted, `currency = "INR"` |
 | `ProductImageMapper` | `toResponse(ProductImage)`, `newImage(String imageId, String productId, StoredImage, ImageType, int size, String altText, boolean primary, int displayOrder)` | Image row ↔ response. Never exposes `githubPath` or `githubSha` |

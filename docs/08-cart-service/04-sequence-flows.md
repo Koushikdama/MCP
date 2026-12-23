@@ -14,9 +14,10 @@ sequenceDiagram
     participant PS as product-service
     participant IS as inventory-service
 
-    U->>GW: GET /api/v1/cart (JWT)
-    GW->>CS: forward (JWT validated)
-    CS->>CS: userId = jwt.sub
+    U->>GW: GET /api/cart (Bearer Firebase ID token)
+    GW->>GW: validate token, session check, rule cart
+    GW->>CS: forward with X-User-Id, X-User-Roles, X-User-Permissions
+    CS->>CS: GatewayUserFilter, userId = X-User-Id
     CS->>DB: SELECT * FROM carts WHERE user_id = ?
     alt no cart
         CS-->>U: 200 empty cart (items [], subtotal 0.00)
@@ -24,9 +25,9 @@ sequenceDiagram
         CS->>DB: SELECT * FROM cart_items WHERE cart_id = ? ORDER BY added_at
         DB-->>CS: 3 lines (P1 x2, P3 x1, P2 x5)
         par product data (required)
-            CS->>PS: POST /internal/v1/products/batch {productIds [P1, P3, P2]}
+            CS->>PS: POST /internal/products/batch {productIds [P1, P3, P2]}
         and stock (optional)
-            CS->>IS: POST /internal/v1/inventory/availability {productIds [P1, P3, P2]}
+            CS->>IS: POST /internal/inventory/availability {productIds [P1, P3, P2]}
         end
         alt product-service down or circuit open
             PS--xCS: timeout / 5xx (after 2 retries)
@@ -65,7 +66,7 @@ sequenceDiagram
     participant PS as product-service
     participant IS as inventory-service
 
-    U->>CS: POST /api/v1/cart/items {productId P2, quantity 2} (via gateway, JWT)
+    U->>CS: POST /api/cart/items {productId P2, quantity 2} (via gateway, X-User-Id)
     CS->>CS: Bean Validation (quantity 1..10)
     CS->>DB: find cart by user_id, find line (cart_id, P2), count lines
     DB-->>CS: existing line P2 qty 5 (or none)
@@ -75,7 +76,7 @@ sequenceDiagram
     else new line and cart has 50 lines
         CS-->>U: 409 CART_LIMIT_REACHED
     else limits OK
-        CS->>PS: POST /internal/v1/products/batch {productIds [P2]}
+        CS->>PS: POST /internal/products/batch {productIds [P2]}
         alt product-service down
             CS-->>U: 503 DOWNSTREAM_UNAVAILABLE
         else product not returned
@@ -83,7 +84,7 @@ sequenceDiagram
         else purchasable false
             CS-->>U: 409 PRODUCT_NOT_PURCHASABLE
         else purchasable
-            CS->>IS: POST /internal/v1/inventory/availability {productIds [P2]}
+            CS->>IS: POST /internal/inventory/availability {productIds [P2]}
             alt inventory reachable and newQty > available
                 IS-->>CS: P2 available 3
                 CS-->>U: 409 INSUFFICIENT_STOCK {unavailableItems [P2 requested 7 available 3]}
@@ -126,20 +127,20 @@ sequenceDiagram
     participant PS as product-service
     participant IS as inventory-service
 
-    U->>CS: PATCH /api/v1/cart/items/{P2} {quantity q}
+    U->>CS: PATCH /api/cart/items/{P2} {quantity q}
     CS->>DB: find cart + line (P2)
     alt line not found
         CS-->>U: 404 CART_ITEM_NOT_FOUND
     else q equals current
         CS-->>U: 200 CartResponse (no write)
     else q greater than current (increase)
-        CS->>PS: POST /internal/v1/products/batch {productIds [P2]}
+        CS->>PS: POST /internal/products/batch {productIds [P2]}
         alt product missing
             CS-->>U: 404 PRODUCT_NOT_FOUND
         else not purchasable
             CS-->>U: 409 PRODUCT_NOT_PURCHASABLE
         else purchasable
-            CS->>IS: POST /internal/v1/inventory/availability {productIds [P2]}
+            CS->>IS: POST /internal/inventory/availability {productIds [P2]}
             alt q > available
                 CS-->>U: 409 INSUFFICIENT_STOCK + unavailableItems
             else enough (or inventory down, check skipped)
@@ -169,7 +170,7 @@ sequenceDiagram
     participant DB as cart_db
 
     alt remove one line
-        U->>CS: DELETE /api/v1/cart/items/{P2}
+        U->>CS: DELETE /api/cart/items/{P2}
         CS->>DB: BEGIN, SELECT id FROM carts WHERE user_id = ? FOR UPDATE
         alt no cart
             CS-->>U: 404 CART_ITEM_NOT_FOUND
@@ -184,7 +185,7 @@ sequenceDiagram
             end
         end
     else clear the cart
-        U->>CS: DELETE /api/v1/cart
+        U->>CS: DELETE /api/cart
         CS->>DB: DELETE FROM carts WHERE user_id = ? (lines cascade)
         CS-->>U: 204 No Content (also when there was no cart)
     end
@@ -204,22 +205,19 @@ sequenceDiagram
     participant DB as cart_db
     participant IS as inventory-service
 
-    OS->>CS: GET /internal/v1/carts/{userId} (X-Internal-Token)
-    alt invalid internal token
-        CS-->>OS: 401 INVALID_INTERNAL_TOKEN
-    else valid
-        CS->>DB: SELECT cart by user_id, lines ORDER BY added_at
-        alt no cart or no lines
-            CS-->>OS: 200 {userId, items []}
-            Note over OS: order-service returns 409 CART_EMPTY to the user
-        else lines
-            CS-->>OS: 200 CartDto {userId, items [{productId, quantity, addedAt}]}
-        end
+    OS->>CS: GET /internal/carts/{userId} (X-Correlation-Id, X-User-Id, no token)
+    Note over OS,CS: reachable only from the same machine / private network
+    CS->>DB: SELECT cart by user_id, lines ORDER BY added_at
+    alt no cart or no lines
+        CS-->>OS: 200 {userId, items []}
+        Note over OS: order-service returns 409 CART_EMPTY to the user
+    else lines
+        CS-->>OS: 200 CartDto {userId, items [{productId, quantity, addedAt}]}
     end
     OS->>OS: product batch, totals, save order PENDING_PAYMENT
-    OS->>IS: POST /internal/v1/inventory/reservations
+    OS->>IS: POST /internal/inventory/reservations
     alt reservation succeeded
-        OS->>CS: DELETE /internal/v1/carts/{userId}
+        OS->>CS: DELETE /internal/carts/{userId}
         CS->>DB: DELETE FROM carts WHERE user_id = ? (cascade)
         CS-->>OS: 204
         Note over OS,CS: on timeout order-service retries (idempotent delete)

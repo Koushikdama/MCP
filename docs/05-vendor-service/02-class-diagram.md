@@ -12,22 +12,21 @@ classDiagram
 
     class VendorController {
         <<RestController>>
-        +list(int page, int size, String search) Mono~PageResponse~VendorPublicResponse~~
-        +getById(String vendorId) Mono~VendorPublicResponse~
+        +list(int page, int size, String search, String status, String sort) Mono~PageResponse~VendorDetailResponse~~
+        +getById(String vendorId) Mono~VendorDetailResponse~
         +apply(ApplyVendorRequest request) Mono~ResponseEntity~VendorResponse~~
         +getMine() Mono~VendorResponse~
         +updateMine(UpdateVendorProfileRequest request) Mono~VendorResponse~
     }
-    class AdminVendorController {
+    note for VendorController "list, getById: vendors:read forwarded by the gateway\nselects VendorModerationService (full view),\notherwise VendorService (approved only, public fields)"
+    class VendorModerationController {
         <<RestController>>
-        +list(VendorStatus status, String search, int page, int size, String sort) Mono~PageResponse~VendorAdminResponse~~
-        +getById(String vendorId) Mono~VendorAdminResponse~
-        +approve(String vendorId) Mono~VendorAdminResponse~
-        +reject(String vendorId, VendorStatusReasonRequest request) Mono~VendorAdminResponse~
-        +suspend(String vendorId, VendorStatusReasonRequest request) Mono~VendorAdminResponse~
-        +reactivate(String vendorId) Mono~VendorAdminResponse~
+        +approve(String vendorId) Mono~VendorDetailResponse~
+        +reject(String vendorId, VendorStatusReasonRequest request) Mono~VendorDetailResponse~
+        +suspend(String vendorId, VendorStatusReasonRequest request) Mono~VendorDetailResponse~
+        +reactivate(String vendorId) Mono~VendorDetailResponse~
     }
-    note for AdminVendorController "Per-method PreAuthorize hasAuthority:\nlist, getById = vendors:read\napprove, reject, suspend, reactivate = vendors:manage"
+    note for VendorModerationController "Mapped under /api/vendors/{vendorId}/...\nGateway rule vendors-manage, no checks in the service"
     class InternalVendorController {
         <<RestController>>
         +getByUserId(String userId) Mono~VendorSummaryResponse~
@@ -36,8 +35,8 @@ classDiagram
 
     class VendorService {
         <<Service>>
-        +listApproved(String search, Pageable pageable) Mono~PageResponse~VendorPublicResponse~~
-        +getApproved(String vendorId) Mono~VendorPublicResponse~
+        +listApproved(String search, Pageable pageable) Mono~PageResponse~VendorDetailResponse~~
+        +getApproved(String vendorId) Mono~VendorDetailResponse~
         +apply(CurrentUser user, ApplyVendorRequest request) Mono~VendorResponse~
         +getMine(CurrentUser user) Mono~VendorResponse~
         +updateMine(CurrentUser user, UpdateVendorProfileRequest request) Mono~VendorResponse~
@@ -46,14 +45,14 @@ classDiagram
         -ensureStoreNameFree(String storeName, String slug, String excludeId) Mono~Void~
         -mapDuplicateKey(Throwable error) Throwable
     }
-    class VendorAdminService {
+    class VendorModerationService {
         <<Service>>
-        +list(VendorStatus status, String search, Pageable pageable) Mono~PageResponse~VendorAdminResponse~~
-        +get(String vendorId) Mono~VendorAdminResponse~
-        +approve(String vendorId, CurrentUser admin) Mono~VendorAdminResponse~
-        +reject(String vendorId, String reason, CurrentUser admin) Mono~VendorAdminResponse~
-        +suspend(String vendorId, String reason, CurrentUser admin) Mono~VendorAdminResponse~
-        +reactivate(String vendorId, CurrentUser admin) Mono~VendorAdminResponse~
+        +list(VendorStatus status, String search, Pageable pageable) Mono~PageResponse~VendorDetailResponse~~
+        +get(String vendorId) Mono~VendorDetailResponse~
+        +approve(String vendorId, CurrentUser actor) Mono~VendorDetailResponse~
+        +reject(String vendorId, String reason, CurrentUser actor) Mono~VendorDetailResponse~
+        +suspend(String vendorId, String reason, CurrentUser actor) Mono~VendorDetailResponse~
+        +reactivate(String vendorId, CurrentUser actor) Mono~VendorDetailResponse~
         -loadForTransition(String vendorId, VendorStatus target) Mono~Vendor~
         -commitTransition(Vendor vendor, VendorStatus target, String reason, String actorId) Mono~Vendor~
     }
@@ -107,14 +106,16 @@ classDiagram
         +transactional(Mono~T~ mono) Mono~T~
     }
     class CurrentUserResolver {
-        <<shopmcp-common>>
-        +current() Mono~CurrentUser~
+        <<support>>
+        +currentUser() Mono~CurrentUser~
+        +hasPermission(Permission permission) Mono~Boolean~
     }
 
     VendorController --> VendorService
+    VendorController --> VendorModerationService
     VendorController --> CurrentUserResolver
-    AdminVendorController --> VendorAdminService
-    AdminVendorController --> CurrentUserResolver
+    VendorModerationController --> VendorModerationService
+    VendorModerationController --> CurrentUserResolver
     InternalVendorController --> VendorService
 
     VendorService --> VendorRepository
@@ -124,31 +125,100 @@ classDiagram
     VendorService --> VendorNotifier
     VendorService --> TransactionalOperator
 
-    VendorAdminService --> VendorRepository
-    VendorAdminService --> VendorSearchRepository
-    VendorAdminService --> VendorStatusHistoryRepository
-    VendorAdminService --> UserClient
-    VendorAdminService --> ProductClient
-    VendorAdminService --> VendorNotifier
-    VendorAdminService --> TransactionalOperator
+    VendorModerationService --> VendorRepository
+    VendorModerationService --> VendorSearchRepository
+    VendorModerationService --> VendorStatusHistoryRepository
+    VendorModerationService --> UserClient
+    VendorModerationService --> ProductClient
+    VendorModerationService --> VendorNotifier
+    VendorModerationService --> TransactionalOperator
 
     VendorNotifier --> NotificationClient
 ```
 
 > `VendorRepository` and `VendorStatusHistoryRepository` extend `R2dbcRepository<…, String>`. `existsByStoreNameOrSlug…` are custom `@Query` methods (see §4). `VendorSearchRepository` is a concrete class using `R2dbcEntityTemplate` + `Criteria` because its `WHERE` clause is dynamic.
 >
-> **Method security on `AdminVendorController`** (no class-level role check; see [07-roles-and-permissions.md §3](../01-cross-cutting/07-roles-and-permissions.md#3-permission-catalog-master-list)):
+> **No method security.** Access is decided by the API gateway rule table; vendor-service has no `@PreAuthorize` and `SecurityConfig` permits every exchange (see [07-roles-and-permissions.md](../01-cross-cutting/07-roles-and-permissions.md)). An `ArchitectureTest` rule fails the build if any class or method carries `@PreAuthorize` or a controller's simple name starts with `Admin`.
 >
-> | Method | Annotation |
-> |---|---|
-> | `list`, `getById` | `@PreAuthorize("hasAuthority('vendors:read')")` |
-> | `approve`, `reject`, `suspend`, `reactivate` | `@PreAuthorize("hasAuthority('vendors:manage')")` |
+> | Controller method | Gateway rule | Service-side scoping |
+> |---|---|---|
+> | `VendorController.list`, `getById` | `catalog-public` | `CurrentUserResolver.hasPermission(VENDORS_READ)` picks the full view (`VendorModerationService`) or the public view (`VendorService`) |
+> | `VendorController.apply`, `getMine` | `vendor-apply`, `vendor-application-read` | Always `X-User-Id` (the token `sub`, set by the gateway) |
+> | `VendorController.updateMine` | `vendor-store-update` | Own row only, status must be `APPROVED` |
+> | `VendorModerationController.approve`, `reject`, `suspend`, `reactivate` | `vendors-manage` | None; the caller's id is recorded as `approvedBy` / `changedBy` |
 >
-> `SecurityConfig` keeps `/api/v1/admin/**` at `.authenticated()`; the annotation is the source of truth. `updateMine` on `VendorController` keeps `@PreAuthorize("hasRole('VENDOR')")`.
->
-> `VendorAdminService` uses `TransactionalOperator` explicitly instead of `@Transactional` so that the HTTP call to user-/product-service is **visibly outside** the transaction and there is no self‑invocation proxy trap.
+> `VendorModerationService` uses `TransactionalOperator` explicitly instead of `@Transactional` so that the HTTP call to user-/product-service is **visibly outside** the transaction and there is no self‑invocation proxy trap.
 
-### 1.2 Entities, DTOs and exceptions
+### 1.2 Security (gateway trust)
+
+```mermaid
+classDiagram
+    direction LR
+
+    class SecurityConfig {
+        <<Configuration>>
+        +securityWebFilterChain(ServerHttpSecurity http, ShopSecurity shopSecurity) SecurityWebFilterChain
+    }
+    class ShopSecurity {
+        +stateless(ServerHttpSecurity http) ServerHttpSecurity
+    }
+    class GatewayUserFilter {
+        <<WebFilter>>
+        +filter(ServerWebExchange exchange, WebFilterChain chain) Mono~Void~
+        ~currentUser(HttpHeaders headers, Set~String~ permissions) Optional~CurrentUser~
+        ~commaSeparated(String header) Set~String~
+    }
+    class GatewayAuthentication {
+        +getPrincipal() CurrentUser
+        +getName() String
+    }
+    class GatewayPermissions {
+        <<utility>>
+        +withPermissions(Context context, Set~String~ permissions)$ Context
+        +current()$ Mono~Set~String~~
+    }
+    class InternalHeaders {
+        <<constants>>
+        USER_ID = "X-User-Id"
+        USER_EMAIL = "X-User-Email"
+        USER_NAME = "X-User-Name"
+        USER_ROLES = "X-User-Roles"
+        USER_PERMISSIONS = "X-User-Permissions"
+    }
+    class CurrentUser {
+        <<record>>
+        String userId
+        String email
+        String name
+        Set~String~ roles
+        Set~String~ permissions
+    }
+    class CurrentUserResolver {
+        +currentUser() Mono~CurrentUser~
+        +optionalCurrentUser() Mono~CurrentUser~
+        +permissions() Mono~Set~String~~
+        +hasPermission(Permission permission) Mono~Boolean~
+    }
+    class InternalWebClientFactory {
+        +create(String baseUrl, Duration responseTimeout) WebClient
+    }
+
+    SecurityConfig --> ShopSecurity
+    ShopSecurity --> GatewayUserFilter : addFilterAt AUTHENTICATION
+    GatewayUserFilter ..> InternalHeaders
+    GatewayUserFilter ..> GatewayAuthentication : creates when X-User-Id present
+    GatewayUserFilter ..> GatewayPermissions : always stores X-User-Permissions
+    GatewayAuthentication --> CurrentUser
+    CurrentUserResolver ..> GatewayPermissions
+    InternalWebClientFactory ..> InternalHeaders : forwards X-User-Id
+```
+
+> - vendor-service validates **no** token: no JWT decoder, no JWKS, no internal-token filter. The api-gateway validates the Firebase ID token, applies the access rules, strips client-sent `X-User-*` headers and sets them itself. `/internal/**` is protected by the network (`server.address: 127.0.0.1`; in a container deployment `SERVER_ADDRESS=0.0.0.0` inside the private network, only the gateway exposed).
+> - `GatewayUserFilter` builds `CurrentUser` only when `X-User-Id` is present. `X-User-Email` / `X-User-Name` are URL-decoded (UTF-8), `X-User-Roles` / `X-User-Permissions` are comma-split. Authorities are `ROLE_<role>`. Without `X-User-Id` the request is anonymous and `currentUser()` fails with `401 UNAUTHORIZED`.
+> - `X-User-Permissions` is put into the Reactor context by `GatewayPermissions` **whether or not** `X-User-Id` is present, and `CurrentUserResolver.permissions()` / `hasPermission(...)` read it from there. So the header alone widens `GET /api/vendors[/{vendorId}]` to the full view.
+> - `InternalWebClientFactory` adds `X-Correlation-Id` and, only when the request carries a gateway user (`CurrentUser` principal), `X-User-Id` to every outgoing call. No `X-Internal-Token` is sent.
+
+### 1.3 Entities, DTOs and exceptions
 
 ```mermaid
 classDiagram
@@ -243,7 +313,7 @@ classDiagram
     ApplyVendorRequest --> PickupAddressRequest
     UpdateVendorProfileRequest --> PickupAddressRequest
 
-    class VendorPublicResponse {
+    class VendorDetailResponse {
         <<record>>
         String id
         String storeName
@@ -254,6 +324,19 @@ classDiagram
         BigDecimal ratingAverage
         int ratingCount
         Instant memberSince
+        String userId
+        String businessEmail
+        String businessPhone
+        String gstin
+        PickupAddressResponse pickupAddress
+        VendorStatus status
+        String rejectionReason
+        String suspensionReason
+        Instant approvedAt
+        String approvedBy
+        Instant createdAt
+        Instant updatedAt
+        List~VendorStatusHistoryResponse~ statusHistory
     }
     class VendorResponse {
         <<record>>
@@ -273,12 +356,6 @@ classDiagram
         Instant createdAt
         Instant updatedAt
     }
-    class VendorAdminResponse {
-        <<record>>
-        same fields as VendorResponse
-        String approvedBy
-        List~VendorStatusHistoryResponse~ statusHistory
-    }
     class VendorSummaryResponse {
         <<record>>
         String id
@@ -288,21 +365,20 @@ classDiagram
     }
     class VendorMapper {
         <<Component>>
-        +toPublic(Vendor v)$ VendorPublicResponse
+        +toPublic(Vendor v)$ VendorDetailResponse
         +toOwner(Vendor v)$ VendorResponse
-        +toAdmin(Vendor v, List~VendorStatusHistory~ history)$ VendorAdminResponse
+        +toDetail(Vendor v, List~VendorStatusHistory~ history)$ VendorDetailResponse
         +toSummary(Vendor v)$ VendorSummaryResponse
         +applyApplication(Vendor v, ApplyVendorRequest r, String slug)$ void
         +applyProfileUpdate(Vendor v, UpdateVendorProfileRequest r, String slug)$ void
     }
     VendorMapper ..> Vendor
-    VendorMapper ..> VendorPublicResponse
+    VendorMapper ..> VendorDetailResponse
     VendorMapper ..> VendorResponse
-    VendorMapper ..> VendorAdminResponse
     VendorMapper ..> VendorSummaryResponse
 
     class ShopException {
-        <<shopmcp-common>>
+        <<support>>
         -String code
         -HttpStatus status
     }
@@ -396,23 +472,22 @@ No `country` field: it is always `IN` (mass‑assignment rule).
 
 | Record | Fields | Used by |
 |---|---|---|
-| `VendorPublicResponse` | `id, storeName, slug, description, city, state, ratingAverage, ratingCount, memberSince` | Public list/detail. `ratingAverage = 0.0`, `ratingCount = 0` until reviews exist. `memberSince = approvedAt` |
+| `VendorDetailResponse` | Public part: `id, storeName, slug, description, city, state, ratingAverage, ratingCount, memberSince`. Full part: `userId, businessEmail, businessPhone, gstin, pickupAddress, status, rejectionReason, suspensionReason, approvedAt, approvedBy, createdAt, updatedAt, statusHistory` | `GET /api/vendors[/{vendorId}]` and the moderation actions. The public view fills only the public part (the rest is `null` and omitted). With `vendors:read`, and on every moderation response, both parts are filled. `ratingAverage = 0.0`, `ratingCount = 0` until reviews exist. `memberSince = approvedAt`. `statusHistory` only on detail and action responses (omitted in lists) |
 | `VendorResponse` | `id, userId, storeName, slug, description, businessEmail, businessPhone, gstin, pickupAddress, status, rejectionReason, suspensionReason, approvedAt, createdAt, updatedAt` | Owner: apply, `GET/PUT /vendors/me` |
-| `VendorAdminResponse` | all `VendorResponse` fields + `approvedBy`, `statusHistory` | Admin. `statusHistory` only on detail and action responses (omitted in lists) |
-| `VendorStatusHistoryResponse` | `fromStatus, toStatus, reason, changedBy, createdAt` | Inside `VendorAdminResponse` |
-| `PickupAddressResponse` | `line1, line2, city, state, postalCode, country` | Inside owner/admin responses |
+| `VendorStatusHistoryResponse` | `fromStatus, toStatus, reason, changedBy, createdAt` | Inside `VendorDetailResponse` |
+| `PickupAddressResponse` | `line1, line2, city, state, postalCode, country` | Inside owner and full detail responses |
 | `VendorSummaryResponse` | `id, userId, storeName, status` | Internal (matches the contract's `VendorSummaryDto`) |
-| `PageResponse<T>` | from `shopmcp-common` | Paginated lists |
+| `PageResponse<T>` | the service's own `dto/response/PageResponse` | Paginated lists |
 
 ### 2.3 Client DTOs (`client/dto`)
 
 | Record | Fields | Remote endpoint |
 |---|---|---|
-| `RoleChangeRequestDto` | `role` (`"VENDOR"`), `action` (`"GRANT"` / `"REVOKE"`) | user-service `POST /internal/v1/users/{userId}/roles` |
+| `RoleChangeRequestDto` | `role` (`"VENDOR"`), `action` (`"GRANT"` / `"REVOKE"`) | user-service `POST /internal/users/{userId}/roles` |
 | `UserSummaryDto` | `id, email, firstName, lastName, phone, status, roles` | user-service response |
-| `VendorVisibilityRequestDto` | `vendorActive` (boolean) | product-service `PATCH /internal/v1/products/by-vendor/{vendorId}/visibility` |
+| `VendorVisibilityRequestDto` | `vendorActive` (boolean) | product-service `PATCH /internal/products/by-vendor/{vendorId}/visibility` |
 | `VisibilityUpdateResultDto` | `updatedCount` (int) | product-service response |
-| `NotificationRequestDto` | `recipientType, recipientId, type, title, message, channels, referenceType, referenceId` | notification-service `POST /internal/v1/notifications` |
+| `NotificationRequestDto` | `recipientType, recipientId, type, title, message, channels, referenceType, referenceId` | notification-service `POST /internal/notifications` |
 
 ## 3. Exceptions
 
@@ -461,9 +536,9 @@ public interface VendorRepository extends R2dbcRepository<Vendor, String> {
 
 | Method | Responsibility |
 |---|---|
-| `toPublic(Vendor)` | Only public fields. Drops email, phone, GSTIN and street lines. Adds the rating placeholder and `memberSince = approvedAt` |
+| `toPublic(Vendor)` | `VendorDetailResponse` with only the public part. Drops email, phone, GSTIN, status and street lines. Adds the rating placeholder and `memberSince = approvedAt` |
 | `toOwner(Vendor)` | Full owner view, assembles `PickupAddressResponse` from the flat `pickup_*` columns |
-| `toAdmin(Vendor, List<VendorStatusHistory>)` | Owner view + `approvedBy` + history (pass an empty list for list pages, mapped to `null` so it's omitted) |
+| `toDetail(Vendor, List<VendorStatusHistory>)` | `VendorDetailResponse` with both parts: public fields + owner fields + `approvedBy` + history (pass an empty list for list pages, mapped to `null` so it's omitted) |
 | `toSummary(Vendor)` | Internal summary (`id, userId, storeName, status`) |
 | `applyApplication(Vendor, ApplyVendorRequest, slug)` | Copies applicant fields onto a new or re‑applying row. Sets `pickupCountry = "IN"`, clears `rejectionReason` |
 | `applyProfileUpdate(Vendor, UpdateVendorProfileRequest, slug)` | Copies editable fields only. Never touches `status`, `gstin`, `userId`, audit fields |

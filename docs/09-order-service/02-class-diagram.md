@@ -12,25 +12,19 @@ classDiagram
         <<RestController>>
         +checkout(String idempotencyKey, CheckoutRequest req) Mono~ResponseEntity~OrderResponse~~
         +pay(String orderId, String idempotencyKey, PayOrderRequest req) Mono~ResponseEntity~OrderResponse~~
-        +listMyOrders(OrderStatus status, int page, int size, String sort) Mono~PageResponse~OrderSummaryResponse~~
-        +getMyOrder(String orderId) Mono~OrderResponse~
+        +listOrders(OrderStatus status, String userId, String vendorId, Instant from, Instant to, int page, int size, String sort) Mono~PageResponse~OrderSummaryResponse~~
+        +getOrder(String orderId) Mono~OrderResponse~
         +cancel(String orderId, CancelOrderRequest req) Mono~OrderResponse~
+        +deliver(String orderId) Mono~OrderResponse~
     }
-    class VendorOrderController {
+    note for OrderController "gateway rules:\ncheckout, pay = orders-place\nlistOrders, getOrder = orders-read\ncancel = orders-cancel\ndeliver = orders-deliver"
+    class FulfilmentController {
         <<RestController>>
-        +listVendorOrders(FulfilmentStatus fulfilmentStatus, int page, int size) Mono~PageResponse~VendorOrderResponse~~
-        +getVendorOrder(String orderId) Mono~VendorOrderResponse~
-        +shipItem(String orderId, String itemId, ShipItemRequest req) Mono~VendorOrderResponse~
+        +listFulfilments(String vendorId, String orderId, FulfilmentStatus status, Instant from, Instant to, int page, int size) Mono~PageResponse~FulfilmentResponse~~
+        +getFulfilment(String fulfilmentId) Mono~FulfilmentResponse~
+        +ship(String fulfilmentId, ShipItemRequest req) Mono~FulfilmentResponse~
     }
-    class AdminOrderController {
-        <<RestController>>
-        +listOrders(AdminOrderFilter filter, int page, int size, String sort) Mono~PageResponse~AdminOrderSummaryResponse~~
-        +getOrder(String orderId) Mono~AdminOrderResponse~
-        +deliver(String orderId) Mono~AdminOrderResponse~
-        +cancel(String orderId, AdminCancelOrderRequest req) Mono~AdminOrderResponse~
-    }
-    note for AdminOrderController "PreAuthorize hasAuthority:\nlistOrders, getOrder = orders:read\ndeliver, cancel = orders:manage"
-
+    note for FulfilmentController "gateway rules:\nlistFulfilments, getFulfilment = fulfilments-read\nship = fulfilments-ship"
     class CheckoutService {
         +checkout(CurrentUser user, String key, CheckoutRequest req) Mono~IdempotentResult~
     }
@@ -38,53 +32,111 @@ classDiagram
         +pay(CurrentUser user, String orderId, String key, PayOrderRequest req) Mono~IdempotentResult~
     }
     class OrderQueryService {
-        +listForUser(String userId, OrderStatus status, Pageable p) Mono~PageResponse~OrderSummaryResponse~~
+        +list(CurrentUser caller, OrderFilter f, PageQuery p, SortQuery s) Mono~PageResponse~OrderSummaryResponse~~
+        +get(CurrentUser caller, String orderId) Mono~OrderResponse~
+        +listForUser(String userId, OrderStatus status, PageQuery p, SortQuery s) Mono~PageResponse~OrderSummaryResponse~~
         +getForUser(String userId, String orderId) Mono~OrderResponse~
-        +listForVendor(String vendorId, FulfilmentStatus fs, Pageable p) Mono~PageResponse~VendorOrderResponse~~
-        +getForVendor(String vendorId, String orderId) Mono~VendorOrderResponse~
-        +listForAdmin(AdminOrderFilter f, Pageable p) Mono~PageResponse~AdminOrderSummaryResponse~~
-        +getForAdmin(String orderId) Mono~AdminOrderResponse~
+        +search(OrderFilter f, PageQuery p, SortQuery s) Mono~PageResponse~OrderSummaryResponse~~
+        +getAny(String orderId) Mono~OrderResponse~
     }
+    note for OrderQueryService "list / get: orders:read -> search / getAny (full view)\notherwise listForUser / getForUser (own view)\nuserId, vendorId, from, to without orders:read -> 400"
     class OrderCancellationService {
+        +cancel(CurrentUser caller, String orderId, String reason) Mono~OrderResponse~
         +cancelByUser(CurrentUser user, String orderId, String reason) Mono~OrderResponse~
-        +cancelByAdmin(CurrentUser admin, String orderId, String reason) Mono~AdminOrderResponse~
+        +cancelAny(CurrentUser manager, String orderId, String reason) Mono~OrderResponse~
         +expire(Order order) Mono~Void~
     }
+    note for OrderCancellationService "cancel: orders:manage -> cancelAny (reason 5-255 required)\notherwise cancelByUser (own orders, reason optional)"
     class FulfilmentService {
-        +shipItem(CurrentUser vendorUser, String orderId, String itemId, ShipItemRequest req) Mono~VendorOrderResponse~
-        +deliver(CurrentUser admin, String orderId) Mono~AdminOrderResponse~
+        +list(CurrentUser caller, FulfilmentFilter f, PageQuery p) Mono~PageResponse~FulfilmentResponse~~
+        +get(CurrentUser caller, String fulfilmentId) Mono~FulfilmentResponse~
+        +ship(CurrentUser caller, String fulfilmentId, ShipItemRequest req) Mono~FulfilmentResponse~
+        +deliver(CurrentUser manager, String orderId) Mono~OrderResponse~
     }
-    class VendorContextService {
-        +requireApprovedVendorId(String userId) Mono~String~
+    note for FulfilmentService "list / get: orders:read -> every shop, full view (userId)\notherwise own shop only (StoreContextService), vendorId filter -> 400\nship: own shop only, other shop's line -> 404"
+    class StoreContextService {
+        +requireOwnStoreId(String userId) Mono~String~
     }
     class CurrentUserResolver {
-        <<shopmcp-common>>
-        +current() Mono~CurrentUser~
+        <<support>>
+        +currentUser() Mono~CurrentUser~
+        +optionalCurrentUser() Mono~CurrentUser~
+        +permissions() Mono~Set~
     }
 
     OrderController --> CheckoutService
     OrderController --> PaymentOrchestrationService
     OrderController --> OrderQueryService
     OrderController --> OrderCancellationService
+    OrderController --> FulfilmentService
     OrderController --> CurrentUserResolver
-    VendorOrderController --> VendorContextService
-    VendorOrderController --> OrderQueryService
-    VendorOrderController --> FulfilmentService
-    VendorOrderController --> CurrentUserResolver
-    AdminOrderController --> OrderQueryService
-    AdminOrderController --> FulfilmentService
-    AdminOrderController --> OrderCancellationService
-    AdminOrderController --> CurrentUserResolver
+    FulfilmentController --> FulfilmentService
+    FulfilmentController --> CurrentUserResolver
+    FulfilmentService --> StoreContextService
 ```
 
-> **Method security on `AdminOrderController`** (permission, not role; see [07-roles-and-permissions.md §3](../01-cross-cutting/07-roles-and-permissions.md#3-permission-catalog-master-list)):
+> **Access control lives in the gateway** (permission rules, see [07-roles-and-permissions.md §3](../01-cross-cutting/07-roles-and-permissions.md#3-permission-catalog-master-list)). Order-service validates no token and has no method-level security; `SecurityConfig` permits every exchange, and the services only narrow the **scope** using the permissions the gateway forwards in `X-User-Permissions` (`CurrentUser.permissions()`, see §1.1):
 >
-> | Method | Annotation |
-> |---|---|
-> | `listOrders`, `getOrder` | `@PreAuthorize("hasAuthority('orders:read')")` |
-> | `deliver`, `cancel` | `@PreAuthorize("hasAuthority('orders:manage')")` |
->
-> `VendorOrderController` keeps `@PreAuthorize("hasRole('VENDOR')")`. `SecurityConfig` (with `@EnableReactiveMethodSecurity`) keeps `/api/v1/admin/**` at `.authenticated()`; the gateway already requires `ROLE_ADMIN` or at least one permission, and the annotation is the source of truth ([07 §7.2](../01-cross-cutting/07-roles-and-permissions.md#72-enforcement-points)).
+> | Endpoint | Gateway rule | Scope decided in order-service |
+> |---|---|---|
+> | `POST /api/orders/checkout`, `POST /api/orders/{orderId}/pay` | gateway rule `orders-place` (`orders:place:own`) | caller's own cart / order |
+> | `GET /api/orders`, `GET /api/orders/{orderId}` | gateway rule `orders-read` (`orders:read` or `orders:read:own`) | `orders:read` → all orders, full view; otherwise own orders, own view |
+> | `POST /api/orders/{orderId}/cancel` | gateway rule `orders-cancel` (`orders:manage` or `orders:cancel:own`) | `orders:manage` → any order, reason required; otherwise own orders |
+> | `POST /api/orders/{orderId}/deliver` | gateway rule `orders-deliver` (`orders:manage`) | any order |
+> | `GET /api/fulfilments`, `GET /api/fulfilments/{fulfilmentId}` | gateway rule `fulfilments-read` (`orders:read` or `store:manage`) | `orders:read` → every shop's lines, full view (`userId`), `vendorId` filter allowed; otherwise the caller's own `APPROVED` shop (`StoreContextService`), `vendorId` filter → 400 |
+> | `POST /api/fulfilments/{fulfilmentId}/ship` | gateway rule `fulfilments-ship` (`store:manage`) | the caller's own shop only; another shop's line → 404 |
+
+### 1.1 Caller identity (`security/`)
+
+```mermaid
+classDiagram
+    direction LR
+    class GatewayUserFilter {
+        <<WebFilter, at AUTHENTICATION in the security chain>>
+        +filter(ServerWebExchange exchange, WebFilterChain chain) Mono~Void~
+        +resolve(HttpHeaders headers)$ Optional~CurrentUser~
+    }
+    class UserHeaders {
+        <<constants>>
+        USER_ID = X-User-Id
+        USER_EMAIL = X-User-Email
+        USER_NAME = X-User-Name
+        USER_ROLES = X-User-Roles
+        USER_PERMISSIONS = X-User-Permissions
+    }
+    class GatewayAuthentication {
+        <<AbstractAuthenticationToken>>
+        +getPrincipal() CurrentUser
+        +getName() String
+    }
+    class CurrentUser {
+        <<record>>
+        String userId
+        String email
+        String name
+        Set~String~ roles
+        Set~String~ permissions
+        +hasPermission(Permission p) boolean
+    }
+    class SecurityConfig {
+        <<anyExchange permitAll>>
+        +securityWebFilterChain(ServerHttpSecurity http, ShopSecurity shopSecurity) SecurityWebFilterChain
+    }
+    class ShopSecurity {
+        +stateless(ServerHttpSecurity http) ServerHttpSecurity
+    }
+    SecurityConfig --> ShopSecurity
+    ShopSecurity --> GatewayUserFilter
+    GatewayUserFilter ..> UserHeaders
+    GatewayUserFilter ..> GatewayAuthentication : X-User-Id present
+    GatewayAuthentication --> CurrentUser
+    CurrentUserResolver ..> GatewayAuthentication
+```
+
+- The api-gateway validates the Firebase ID token, runs the session check and its rule table, strips client-sent `X-User-*` headers and sets `X-User-Id` (token `sub`), `X-User-Email` / `X-User-Name` (URL-encoded UTF-8, omitted if absent), `X-User-Roles` and `X-User-Permissions` (comma-joined, `ADMIN` already expanded).
+- `X-User-Id` present → `CurrentUser` built from the headers; `GatewayAuthentication` grants `ROLE_<role>` authorities. No `X-User-Id` → anonymous, and `CurrentUserResolver.currentUser()` returns `401 UNAUTHORIZED` (every public endpoint needs it).
+- Permissions live only on `CurrentUser`: without `X-User-Id`, `X-User-Permissions` is ignored (`permissions()` is empty).
+- `InternalWebClientFactory` adds `X-Correlation-Id` and, only for a gateway user, `X-User-Id` (from the authentication's name) to every downstream call. No internal token is sent.
 
 > `IdempotentResult(int status, Object body, String resourceId)` lets the controller return either a fresh result or a replayed one with the original status (`201` for checkout, `200`/`402`/`409` for pay). A replayed `402`/`409` body is a stored `ProblemDetail` and is written as-is with `Content-Type: application/problem+json`.
 
@@ -132,22 +184,25 @@ classDiagram
         -OrderPersistenceService persistence
         -OrderStateMachine stateMachine
         -OrderNotifier notifier
+        +cancel(CurrentUser caller, String orderId, String reason) Mono~OrderResponse~
         +cancelByUser(CurrentUser user, String orderId, String reason) Mono~OrderResponse~
-        +cancelByAdmin(CurrentUser admin, String orderId, String reason) Mono~AdminOrderResponse~
+        +cancelAny(CurrentUser manager, String orderId, String reason) Mono~OrderResponse~
         +expire(Order order) Mono~Void~
         -cancelUnpaid(Order order, CancellationReason r, Actor actor) Mono~Order~
         -cancelConfirmed(Order order, CancellationReason r, Actor actor) Mono~Order~
     }
     class FulfilmentService {
-        -VendorContextService vendorContext
         -OrderRepository orderRepository
-        -OrderItemRepository itemRepository
-        -OrderQueryRepository orderQueryRepository
-        -OrderPersistenceService persistence
+        -FulfilmentRepository fulfilmentRepository
+        -StoreContextService storeContext
         -OrderStateMachine stateMachine
         -OrderNotifier notifier
-        +shipItem(CurrentUser vendorUser, String orderId, String itemId, ShipItemRequest req) Mono~VendorOrderResponse~
-        +deliver(CurrentUser admin, String orderId) Mono~AdminOrderResponse~
+        -OrderMapper orderMapper
+        -FulfilmentMapper fulfilmentMapper
+        +list(CurrentUser caller, FulfilmentFilter f, PageQuery p) Mono~PageResponse~FulfilmentResponse~~
+        +get(CurrentUser caller, String fulfilmentId) Mono~FulfilmentResponse~
+        +ship(CurrentUser caller, String fulfilmentId, ShipItemRequest req) Mono~FulfilmentResponse~
+        +deliver(CurrentUser manager, String orderId) Mono~OrderResponse~
         +deriveStatus(List~OrderItem~ items) OrderStatus
     }
     class OrderQueryService {
@@ -156,7 +211,6 @@ classDiagram
         -OrderStatusHistoryRepository historyRepository
         -OrderQueryRepository orderQueryRepository
         -OrderMapper orderMapper
-        -VendorOrderMapper vendorOrderMapper
     }
     class IdempotencyService {
         -IdempotencyRecordRepository repository
@@ -199,10 +253,10 @@ classDiagram
         +orderShipped(Order o, OrderItem item) void
         +orderDelivered(Order o) void
     }
-    class VendorContextService {
+    class StoreContextService {
         -VendorClient vendorClient
         -AsyncCache cache
-        +requireApprovedVendorId(String userId) Mono~String~
+        +requireOwnStoreId(String userId) Mono~String~
     }
 
     CheckoutService --> IdempotencyService
@@ -217,7 +271,8 @@ classDiagram
     OrderCancellationService --> OrderPersistenceService
     OrderCancellationService --> OrderStateMachine
     OrderCancellationService --> OrderNotifier
-    FulfilmentService --> VendorContextService
+    FulfilmentService --> StoreContextService
+    FulfilmentService --> FulfilmentRepository
     FulfilmentService --> OrderPersistenceService
     FulfilmentService --> OrderStateMachine
     FulfilmentService --> OrderNotifier
@@ -243,9 +298,6 @@ classDiagram
         <<R2dbcRepository>>
         +findByOrderId(String orderId) Flux~OrderItem~
         +findByOrderIdIn(Collection~String~ orderIds) Flux~OrderItem~
-        +findByOrderIdAndVendorId(String orderId, String vendorId) Flux~OrderItem~
-        +findByOrderIdInAndVendorId(Collection~String~ orderIds, String vendorId) Flux~OrderItem~
-        +findByIdAndOrderIdAndVendorId(String id, String orderId, String vendorId) Mono~OrderItem~
     }
     class OrderStatusHistoryRepository {
         <<R2dbcRepository>>
@@ -255,6 +307,13 @@ classDiagram
         <<R2dbcRepository>>
         +findByUserIdAndScopeAndIdempotencyKey(String userId, IdempotencyScope s, String key) Mono~IdempotencyRecord~
     }
+    class FulfilmentRepository {
+        <<Firestore>>
+        +findById(String fulfilmentId) Mono~Fulfilment~
+        +search(FulfilmentSearchCriteria c, PageQuery p) Flux~Fulfilment~
+        +countMatching(FulfilmentSearchCriteria c) Mono~Long~
+    }
+    note for FulfilmentRepository "collection fulfilments, document id = order item id\nwritten by OrderRepository in the same transaction as the order\nsorted placedAt DESC"
     class OrderQueryRepository {
         <<DatabaseClient>>
         +acquirePaymentLock(String orderId, String userId, Instant now, Instant until) Mono~Integer~
@@ -265,10 +324,8 @@ classDiagram
         +restorePendingItems(String orderId) Mono~Integer~
         +deliverShippedItems(String orderId, Instant now) Mono~Integer~
         +findExpired(Instant now, int limit) Flux~Order~
-        +findVendorOrders(String vendorId, FulfilmentStatus fs, Pageable p) Flux~Order~
-        +countVendorOrders(String vendorId, FulfilmentStatus fs) Mono~Long~
-        +findAdminOrders(AdminOrderFilter f, Pageable p) Flux~Order~
-        +countAdminOrders(AdminOrderFilter f) Mono~Long~
+        +search(OrderSearchCriteria c, OrderSort s, PageQuery p) Flux~Order~
+        +countMatching(OrderSearchCriteria c) Mono~Long~
         +deleteExpiredIdempotency(Instant now, int limit) Mono~Long~
     }
 
@@ -313,7 +370,7 @@ classDiagram
     IdempotencyCleanupJob --> IdempotencyService
 ```
 
-**Client conventions** (all in `client/`, base URL `lb://<service-name>`, headers from `InternalWebClientConfig`):
+**Client conventions** (all in `client/`, base URL from `shopmcp.services.<service-name>`, WebClients built by `InternalWebClientFactory`, which adds `X-Correlation-Id` and, for a gateway user, `X-User-Id`; no internal token):
 
 | Client | Circuit breaker | Timeout | Retry | Error mapping |
 |---|---|---|---|---|
@@ -458,7 +515,7 @@ classDiagram
     IdempotencyRecord --> IdempotencyScope
 ```
 
-`Actor(String id, ChangedByRole role)` is a small record in `service/` used to fill `changed_by` / `changed_by_role` (`Actor.system()` = `("SYSTEM", SYSTEM)`). `AdminOrderController` builds `Actor(caller.userId(), ADMIN)` for **any** caller that passed the `orders:manage` check, whether system `ADMIN` or a custom role (e.g. `ORDER_MANAGER`): `ChangedByRole.ADMIN` means "admin‑permission holder", not the literal role.
+`Actor(String id, ChangedByRole role)` is a small record in `service/` used to fill `changed_by` / `changed_by_role` (`Actor.system()` = `("SYSTEM", SYSTEM)`). `OrderCancellationService.cancelAny` and `FulfilmentService.deliver` build `Actor(caller.userId(), ADMIN)` for **any** caller acting with `orders:manage`, whether system `ADMIN` or a custom role (e.g. `ORDER_MANAGER`): `ChangedByRole.ADMIN` means "`orders:manage` holder", not the literal role.
 
 ## 5. Exceptions
 
@@ -466,13 +523,13 @@ classDiagram
 classDiagram
     direction LR
     class ShopException {
-        <<shopmcp-common>>
+        <<support>>
         +String code
         +HttpStatus status
         +Map properties
     }
     ShopException <|-- OrderNotFoundException
-    ShopException <|-- OrderItemNotFoundException
+    ShopException <|-- FulfilmentNotFoundException
     ShopException <|-- InvalidOrderStateException
     ShopException <|-- OrderExpiredException
     ShopException <|-- PaymentDeclinedException
@@ -508,8 +565,8 @@ classDiagram
 
 | Exception | `code` | HTTP | Extra Problem Detail properties | Thrown when |
 |---|---|---|---|---|
-| `OrderNotFoundException` | `ORDER_NOT_FOUND` | 404 | — | Unknown id, not the caller's order, or (vendor) no items of this vendor |
-| `OrderItemNotFoundException` | `ORDER_ITEM_NOT_FOUND` | 404 | — | Item not in the order or not this vendor's |
+| `OrderNotFoundException` | `ORDER_NOT_FOUND` | 404 | — | Unknown id or not the caller's order |
+| `FulfilmentNotFoundException` | `FULFILMENT_NOT_FOUND` | 404 | — | Unknown fulfilment id, a line of an unpaid order, or (without `orders:read`) a line of another shop |
 | `InvalidOrderStateException` | `INVALID_ORDER_STATE` | 409 | `currentStatus` | Transition not allowed, lost optimistic-lock race, payment in progress |
 | `OrderExpiredException` | `ORDER_EXPIRED` | 409 | `expiresAt` | Pay after `expires_at`, or reservation expired during pay (refunded) |
 | `PaymentDeclinedException` | `PAYMENT_DECLINED` | 402 | `paymentId`, `failureCode`, `failureReason` | Payment-service returned `status: FAILED` |
@@ -544,21 +601,28 @@ public record PayOrderRequest(
     @Size(max = 64) @Pattern(regexp = "^tok_[A-Za-z0-9_]{1,60}$") String cardToken,
     @Size(max = 321) @Pattern(regexp = "^[a-zA-Z0-9.\\-_]{2,256}@[a-zA-Z]{2,64}$") String upiId) {}
 
-public record CancelOrderRequest(@Size(max = 255) String reason) {}
-
-public record AdminCancelOrderRequest(@NotBlank @Size(min = 5, max = 255) String reason) {}
+public record CancelOrderRequest(@Size(max = 255) String reason) {}   // body optional; with orders:manage the service requires 5-255 chars
 
 public record ShipItemRequest(
     @NotBlank @Size(max = 50) String carrier,
     @NotBlank @Size(min = 5, max = 50) @Pattern(regexp = "^[A-Za-z0-9-]+$") String trackingNumber) {}
 
-public record AdminOrderFilter(                       // bound from query params
+public record OrderFilter(                            // service/, bound from query params; userId, vendorId, from, to need orders:read
     OrderStatus status,
-    @Pattern(regexp = UUID_REGEX) String userId,
-    @Pattern(regexp = UUID_REGEX) String vendorId,
+    String userId,                                    // UUID
+    String vendorId,                                  // UUID
+    Instant from,
+    Instant to) {}
+
+public record FulfilmentFilter(
+    String vendorId,
+    String orderId,
+    FulfilmentStatus status,
     Instant from,
     Instant to) {}
 ```
+
+`FulfilmentFilter` lives in `service/` and is bound from the `/api/fulfilments` query parameters. `vendorId` needs `orders:read` (otherwise `400 VALIDATION_FAILED` on `vendorId`); `orderId`, `status`, `from` and `to` are open to the shop owner too. `from` / `to` bound the order's `placedAt`.
 
 | DTO | Field | Type | Validation |
 |---|---|---|---|
@@ -567,22 +631,26 @@ public record AdminOrderFilter(                       // bound from query params
 | `PayOrderRequest` | `method` | `CARD` \| `UPI` | `@NotNull` |
 | | `cardToken` | String | required if `CARD`; `^tok_[A-Za-z0-9_]{1,60}$` |
 | | `upiId` | String | required if `UPI`; `^[a-zA-Z0-9.\-_]{2,256}@[a-zA-Z]{2,64}$` |
-| `CancelOrderRequest` | `reason` | String | optional, `@Size(max=255)`; body itself optional |
-| `AdminCancelOrderRequest` | `reason` | String | `@NotBlank`, 5–255 |
+| `CancelOrderRequest` | `reason` | String | `@Size(max=255)`; body itself optional. Own cancel: optional. With `orders:manage`: required, 5–255 (checked in `OrderCancellationService`, `400 VALIDATION_FAILED` on `reason`) |
 | `ShipItemRequest` | `carrier` | String | `@NotBlank`, ≤ 50 |
 | | `trackingNumber` | String | `@NotBlank`, 5–50, `[A-Za-z0-9-]` |
+
+`FulfilmentResponse` is one order line. `userId` (the buyer) is filled only in the `orders:read` view and omitted otherwise (`non_null`). It never carries the order total, payment data or other shops' lines.
 
 `@ValidPaymentDetails` reports a field error on `cardToken` or `upiId` and is mapped to `400 INVALID_PAYMENT_DETAILS` (not `VALIDATION_FAILED`) so clients and MCP tools get the same code payment-service would return.
 
 ### 6.2 Response DTOs (`dto/response`)
 
 ```java
-public record OrderResponse(
-    String id, String orderNumber, OrderStatus status, CancellationReason cancellationReason,
+public record OrderResponse(                          // one record, two views; null fields are omitted (non_null)
+    String id, String orderNumber,
+    String userId,                                     // full view only (orders:read / orders:manage)
+    OrderStatus status, CancellationReason cancellationReason,
     BigDecimal subtotal, BigDecimal shippingFee, BigDecimal totalAmount, String currency, int itemCount,
     List<OrderItemResponse> items,
     ShippingAddressResponse shippingAddress,
     PaymentSummaryResponse payment,                    // null until the first pay attempt
+    String reservationId,                              // full view only
     String note,
     Instant expiresAt, Instant confirmedAt, Instant shippedAt, Instant deliveredAt, Instant cancelledAt,
     Instant createdAt, Instant updatedAt,
@@ -600,39 +668,27 @@ public record ShippingAddressResponse(
 public record PaymentSummaryResponse(String paymentId, PaymentStatusSnapshot status) {}
 
 public record StatusHistoryResponse(
-    OrderStatus fromStatus, OrderStatus toStatus, String reason, ChangedByRole changedByRole, Instant createdAt) {}
-
-public record OrderSummaryResponse(
-    String id, String orderNumber, OrderStatus status, BigDecimal totalAmount, String currency,
-    int itemCount, String firstItemName, String firstItemImageUrl, Instant expiresAt, Instant createdAt) {}
-
-public record AdminOrderSummaryResponse(
-    String id, String orderNumber, String userId, OrderStatus status, CancellationReason cancellationReason,
-    BigDecimal totalAmount, String currency, int itemCount, Instant createdAt, Instant updatedAt) {}
-
-public record AdminOrderResponse(                     // OrderResponse + userId, reservationId, changedBy in history
-    String id, String orderNumber, String userId, OrderStatus status, CancellationReason cancellationReason,
-    BigDecimal subtotal, BigDecimal shippingFee, BigDecimal totalAmount, String currency, int itemCount,
-    List<OrderItemResponse> items, ShippingAddressResponse shippingAddress, PaymentSummaryResponse payment,
-    String reservationId, String note,
-    Instant expiresAt, Instant confirmedAt, Instant shippedAt, Instant deliveredAt, Instant cancelledAt,
-    Instant createdAt, Instant updatedAt,
-    List<AdminStatusHistoryResponse> statusHistory) {}
-
-public record AdminStatusHistoryResponse(
     OrderStatus fromStatus, OrderStatus toStatus, String reason,
-    String changedBy, ChangedByRole changedByRole, Instant createdAt) {}
+    String changedBy,                                  // full view only
+    ChangedByRole changedByRole, Instant createdAt) {}
 
-public record VendorOrderResponse(                    // vendor-scoped: never totals, payment or other vendors' items
-    String orderId, String orderNumber, OrderStatus orderStatus, Instant createdAt, Instant confirmedAt,
-    ShippingAddressResponse shippingAddress,
-    List<VendorOrderItemResponse> items,
-    int vendorItemCount, BigDecimal vendorSubtotal, String currency) {}
+public record OrderSummaryResponse(                   // one record, two views
+    String id, String orderNumber,
+    String userId,                                     // full view only
+    OrderStatus status,
+    CancellationReason cancellationReason,             // full view only
+    BigDecimal totalAmount, String currency, int itemCount, String firstItemName, String firstItemImageUrl,
+    Instant expiresAt, Instant createdAt,
+    Instant updatedAt) {}                              // full view only
 
-public record VendorOrderItemResponse(
-    String id, String productId, String sku, String productName, String imageUrl,
-    BigDecimal unitPrice, int quantity, BigDecimal lineTotal, FulfilmentStatus fulfilmentStatus,
-    String carrier, String trackingNumber, Instant shippedAt, Instant deliveredAt) {}
+public record FulfilmentResponse(
+    String id, String orderId, String orderNumber, OrderStatus orderStatus,
+    Instant placedAt, Instant confirmedAt, String vendorId,
+    String userId,
+    String productId, String productName, String imageUrl, String sku, int quantity,
+    BigDecimal unitPrice, BigDecimal lineTotal, String currency,
+    FulfilmentStatus status, String carrier, String trackingNumber, Instant shippedAt, Instant deliveredAt,
+    ShippingAddressResponse shippingAddress) {}
 
 public record UnavailableItemResponse(String productId, String productName, int requested, int available) {}
 ```
@@ -641,24 +697,25 @@ public record UnavailableItemResponse(String productId, String productName, int 
 
 | DTO | Fields | Endpoint |
 |---|---|---|
-| `CartDto` / `CartLineDto` | `userId`, `items[]` / `productId`, `quantity`, `addedAt` | `GET /internal/v1/carts/{userId}` |
-| `AddressDto` | `id`, `fullName`, `phone`, `line1`, `line2`, `city`, `state`, `postalCode`, `country` | `GET /internal/v1/users/{userId}/addresses/{addressId}` |
-| `ProductBatchRequest` | `productIds[]` (≤ 100) | `POST /internal/v1/products/batch` |
+| `CartDto` / `CartLineDto` | `userId`, `items[]` / `productId`, `quantity`, `addedAt` | `GET /internal/carts/{userId}` |
+| `AddressDto` | `id`, `fullName`, `phone`, `line1`, `line2`, `city`, `state`, `postalCode`, `country` | `GET /internal/users/{userId}/addresses/{addressId}` |
+| `ProductBatchRequest` | `productIds[]` (≤ 100) | `POST /internal/products/batch` |
 | `ProductSnapshotDto` | `id`, `vendorId`, `sku`, `name`, `price`, `currency`, `status`, `purchasable`, `primaryImageUrl` | same |
-| `ReservationRequest` / `ReservationItemDto` | `orderId`, `items[] {productId, quantity}`, `ttlMinutes` (15) | `POST /internal/v1/inventory/reservations` |
+| `ReservationRequest` / `ReservationItemDto` | `orderId`, `items[] {productId, quantity}`, `ttlMinutes` (15) | `POST /internal/inventory/reservations` |
 | `ReservationDto` | `reservationId`, `orderId`, `status`, `expiresAt`, `items[]` | reserve / commit / release |
-| `StockReturnRequest` / `StockReturnResultDto` | `orderId`, `items[]` / `orderId`, `returnedItems` | `POST /internal/v1/inventory/returns` |
-| `ChargeRequest` | `orderId`, `userId`, `amount`, `currency`, `method`, `cardToken`, `upiId`, `idempotencyKey` | `POST /internal/v1/payments` |
-| `RefundRequest` | `amount`, `reason`, `idempotencyKey` | `POST /internal/v1/payments/{paymentId}/refunds` |
+| `StockReturnRequest` / `StockReturnResultDto` | `orderId`, `items[]` / `orderId`, `returnedItems` | `POST /internal/inventory/returns` |
+| `ChargeRequest` | `orderId`, `userId`, `amount`, `currency`, `method`, `cardToken`, `upiId`, `idempotencyKey` | `POST /internal/payments` |
+| `RefundRequest` | `amount`, `reason`, `idempotencyKey` | `POST /internal/payments/{paymentId}/refunds` |
 | `PaymentDto` | `id`, `orderId`, `userId`, `amount`, `currency`, `method`, `status`, `failureCode`, `failureReason`, `providerReference`, `createdAt` | both payment endpoints |
-| `VendorSummaryDto` | `id`, `userId`, `storeName`, `status` | `GET /internal/v1/vendors/by-user/{userId}` |
-| `NotificationRequestDto` | `recipientType`, `recipientId`, `type`, `title`, `message`, `channels[]`, `referenceType`, `referenceId` | `POST /internal/v1/notifications` |
+| `VendorSummaryDto` | `id`, `userId`, `storeName`, `status` | `GET /internal/vendors/by-user/{userId}` |
+| `NotificationRequestDto` | `recipientType`, `recipientId`, `type`, `title`, `message`, `channels[]`, `referenceType`, `referenceId` | `POST /internal/notifications` |
 
 ## 7. Mappers
 
 | Mapper | Responsibility |
 |---|---|
-| `OrderMapper` | `Order + items + history → OrderResponse` (user view: no `userId`, history without `changedBy`); `→ AdminOrderResponse` (adds `userId`, `reservationId`, `changedBy`); `Order → OrderSummaryResponse` (first item name/image from a batch item query); `Order → AdminOrderSummaryResponse`; address columns ↔ `ShippingAddressResponse`; `paymentId + paymentStatus → PaymentSummaryResponse` (null when `paymentId` is null). |
-| `VendorOrderMapper` | `Order + vendor's items → VendorOrderResponse`. Computes `vendorItemCount` and `vendorSubtotal` **only from the items passed in** (already filtered by `vendor_id` in SQL). Never copies `subtotal`, `totalAmount`, `payment`, `userId` or `note`. |
+| `OrderMapper` | `toResponse`: `Order + items + history → OrderResponse` own view (no `userId`, no `reservationId`, history without `changedBy`); `toFullResponse`: same record with `userId`, `reservationId`, `changedBy`; `toSummary`: `Order → OrderSummaryResponse` own view (first item name/image); `toFullSummary`: same record plus `userId`, `cancellationReason`, `updatedAt`; address columns ↔ `ShippingAddressResponse`; `paymentId + paymentStatus → PaymentSummaryResponse` (null when `paymentId` is null). |
+| `FulfilmentMapper` | `Fulfilment → FulfilmentResponse`. `toResponse` is the shop-owner view (no `userId`); `toFullResponse` adds `userId` for `orders:read`. `Fulfilment.of(order, item)` builds the projection from an order line. |
+| `FulfilmentDocumentMapper` | `Fulfilment ↔` Firestore `fulfilments` document (money in minor units, address as a map). |
 | `CheckoutService#buildOrder` (not a mapper class) | `CartLineDto + ProductSnapshotDto → OrderItem` snapshot (`name → productName`, `primaryImageUrl → imageUrl`, `price → unitPrice`, `vendorId`, `sku`). |
 | `IdempotencyService` | `IdempotentResult ↔ response_status + response_body` (JSON with the canonical `ObjectMapper`; ProblemDetail bodies keep `code`, `detail`, extra properties). |

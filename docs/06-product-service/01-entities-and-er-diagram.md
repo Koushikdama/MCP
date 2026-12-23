@@ -73,7 +73,7 @@ erDiagram
 | Column | Points to | Kept consistent by |
 |---|---|---|
 | `products.vendor_id` | vendor-service `vendors.id` | Set from the resolved vendor on create. Never changes |
-| `products.vendor_active` | Mirror of vendor status (`APPROVED` → `true`, `SUSPENDED` → `false`) | vendor-service calls `PATCH /internal/v1/products/by-vendor/{vendorId}/visibility` |
+| `products.vendor_active` | Mirror of vendor status (`APPROVED` → `true`, `SUSPENDED` → `false`) | vendor-service calls `PATCH /internal/products/by-vendor/{vendorId}/visibility` |
 | inventory-service `inventory_items.product_id` | `products.id` | Created by product-service right after the product insert |
 
 ## 2. Tables
@@ -142,7 +142,7 @@ public class Category extends BaseEntity {
 | `vendor_active` | `BOOLEAN` | NO | `TRUE` | | `false` while the vendor is suspended |
 | `created_at` | `DATETIME(6)` | NO | — | | |
 | `updated_at` | `DATETIME(6)` | NO | — | | |
-| `version` | `BIGINT` | NO | `0` | | `@Version` optimistic lock (vendor and admin can update concurrently) |
+| `version` | `BIGINT` | NO | `0` | | `@Version` optimistic lock (owner and moderator can update concurrently through the same `PATCH /api/products/{productId}/status`) |
 
 **Indexes**
 
@@ -152,7 +152,7 @@ public class Category extends BaseEntity {
 | `uk_products_vendor_sku` | `vendor_id, sku` | SKU unique per vendor → `SKU_ALREADY_EXISTS` |
 | `uk_products_slug` | `slug` | Unique slug |
 | `idx_products_search` | `category_id, status, vendor_active` | Public search filtered by category (incl. `IN (parent, children…)`) |
-| `idx_products_vendor` | `vendor_id, status` | Vendor "my products" list, visibility update by vendor, `vendorId` filter |
+| `idx_products_vendor` | `vendor_id, status` | Owner listing of the own store (`GET /api/products?vendorId=…`), visibility update by vendor, `vendorId` filter |
 | `idx_products_visible_created` | `status, vendor_active, created_at` | Unfiltered public search sorted by newest (the default sort) |
 | `idx_products_name` | `name` | Prefix search `name LIKE 'boat%'` and `sort=name` |
 | `ft_products_text` *(optional, V2)* | `FULLTEXT(name, brand, description)` | Relevance search with `MATCH … AGAINST` once `LIKE '%q%'` gets slow |
@@ -434,4 +434,4 @@ Local only: `src/main/resources/db/local/R__seed.sql`. These IDs are reused thro
 | `b8e2c4a6-1d3f-4e5a-9b7c-2d4f6a8c0e1b` | `9f1c…4e5f` | `products/7c9e6679-7425-40de-944b-e07fc1f90ae7/9f1c2d3e-4b5a-4c6d-8e7f-0a1b2c3d4e5f/b8e2c4a6-1d3f-4e5a-9b7c-2d4f6a8c0e1b.jpg` | `95b966ae1c166bd92f8ae7d1c313e738c731dfc3` | image/jpeg | 284512 | true | 0 |
 | `c9f3d5b7-2e4a-4f6b-8c8d-3e5a7b9d1f2c` | `9f1c…4e5f` | `products/7c9e…0ae7/9f1c…4e5f/c9f3d5b7-2e4a-4f6b-8c8d-3e5a7b9d1f2c.webp` | `a3f1c8e2d4b6079e5c1d2f3a4b5c6d7e8f901234` | image/webp | 156230 | false | 1 |
 
-`url` of the primary image: `https://raw.githubusercontent.com/shopmcp-dev/shopmcp-images/main/products/7c9e6679-7425-40de-944b-e07fc1f90ae7/9f1c2d3e-4b5a-4c6d-8e7f-0a1b2c3d4e5f/b8e2c4a6-1d3f-4e5a-9b7c-2d4f6a8c0e1b.jpg`
+`url` of the primary image: `https://raw.githubusercontent.com/koushikdama2003/shopmcp-images/main/products/7c9e6679-7425-40de-944b-e07fc1f90ae7/9f1c2d3e-4b5a-4c6d-8e7f-0a1b2c3d4e5f/b8e2c4a6-1d3f-4e5a-9b7c-2d4f6a8c0e1b.jpg`

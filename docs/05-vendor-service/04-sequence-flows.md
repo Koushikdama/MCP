@@ -1,6 +1,6 @@
 # 05.4 — Vendor Service: Sequence Flows
 
-Participants used below: `GW` = api-gateway, `VS` = vendor-service, `DB` = vendor_db, `US` = user-service, `PS` = product-service, `NS` = notification-service. Every internal call carries `X-Internal-Token` and `X-Correlation-Id` (and `X-User-Id` = the acting user).
+Participants used below: `GW` = api-gateway, `VS` = vendor-service, `DB` = vendor_db, `US` = user-service, `PS` = product-service, `NS` = notification-service. Every internal call carries `X-Correlation-Id` and, when the request came from a gateway user, `X-User-Id` = the acting user. There is no internal token: `/internal/**` is reachable only on the private network (`server.address: 127.0.0.1`). The gateway validates the Firebase ID token and forwards the caller as `X-User-Id`, `X-User-Email`, `X-User-Name`, `X-User-Roles`, `X-User-Permissions`; vendor-service validates no token and `GatewayUserFilter` builds the `CurrentUser` from those headers.
 
 ## 1. Vendor status state machine
 
@@ -48,9 +48,10 @@ sequenceDiagram
     participant DB as vendor_db
     participant NS as notification-service
 
-    U->>GW: POST /api/v1/vendors/apply {storeName, gstin, ...} (JWT)
-    GW->>VS: forward (JWT relayed)
-    VS->>VS: validate JWT, Bean Validation (GSTIN, phone, PIN)
+    U->>GW: POST /api/vendors/apply {storeName, gstin, ...} (JWT)
+    GW->>GW: gateway rule vendor-apply needs vendors:apply:own (missing → 403 FORBIDDEN)
+    GW->>VS: forward + X-User-Id, X-User-Email, X-User-Name, X-User-Roles, X-User-Permissions
+    VS->>VS: GatewayUserFilter → CurrentUser (no X-User-Id → 401 UNAUTHORIZED), Bean Validation (GSTIN, phone, PIN)
     alt validation fails
         VS-->>U: 400 VALIDATION_FAILED (errors[])
     end
@@ -71,9 +72,9 @@ sequenceDiagram
             alt duplicate key or version conflict (parallel request won)
                 VS-->>U: 409 VENDOR_APPLICATION_EXISTS or STORE_NAME_TAKEN
             else committed
-                VS--)NS: POST /internal/v1/notifications {ADMINS, VENDOR_APPLICATION_RECEIVED, IN_APP}
+                VS--)NS: POST /internal/notifications {ADMINS, VENDOR_APPLICATION_RECEIVED, IN_APP}
                 Note right of NS: fire-and-forget, failure only logged
-                VS-->>U: 201 Created, Location /api/v1/vendors/me, VendorResponse (PENDING)
+                VS-->>U: 201 Created, Location /api/vendors/me, VendorResponse (PENDING)
             end
         end
     end
@@ -99,10 +100,10 @@ sequenceDiagram
     participant US as user-service
     participant NS as notification-service
 
-    A->>GW: POST /api/v1/admin/vendors/{vendorId}/approve (JWT, permissions include vendors:manage)
-    GW->>GW: /admin/** needs ROLE_ADMIN or at least one permission - ok
-    GW->>VS: forward
-    VS->>VS: PreAuthorize hasAuthority vendors:manage (missing → 403 FORBIDDEN)
+    A->>GW: POST /api/vendors/{vendorId}/approve (JWT)
+    GW->>GW: gateway rule vendors-manage needs vendors:manage (missing → 403 FORBIDDEN)
+    GW->>VS: forward + X-User-Id, X-User-Roles, X-User-Permissions
+    Note over VS: No permission check in the service. X-User-Id becomes approvedBy
     VS->>DB: SELECT * FROM vendors WHERE id = :vendorId
     alt not found
         VS-->>A: 404 VENDOR_NOT_FOUND
@@ -110,7 +111,7 @@ sequenceDiagram
         VS-->>A: 409 INVALID_VENDOR_STATE (no remote call made)
     else PENDING
         Note over VS,US: Step 1 - remote call, OUTSIDE any DB transaction
-        VS->>US: POST /internal/v1/users/{userId}/roles {"role":"VENDOR","action":"GRANT"}
+        VS->>US: POST /internal/users/{userId}/roles {"role":"VENDOR","action":"GRANT"}
         alt user-service timeout or 5xx (after 2 retries) or circuit open
             US-->>VS: error
             VS-->>A: 503 DOWNSTREAM_UNAVAILABLE or 504 DOWNSTREAM_TIMEOUT
@@ -129,21 +130,21 @@ sequenceDiagram
                 VS-->>A: 409 INVALID_VENDOR_STATE or 500
                 Note over US,DB: User has VENDOR role but vendor is PENDING. Harmless, see notes. Retry approve converges.
             else committed
-                VS--)NS: POST /internal/v1/notifications {USER userId, VENDOR_APPROVED, IN_APP+EMAIL}
-                VS-->>A: 200 VendorAdminResponse (APPROVED + statusHistory)
+                VS--)NS: POST /internal/notifications {USER userId, VENDOR_APPROVED, IN_APP+EMAIL}
+                VS-->>A: 200 VendorDetailResponse (APPROVED + statusHistory)
             end
         end
     end
 ```
 
 **Notes**
-- **Who can do this:** "Admin" in §3–§6 means any caller whose token holds `vendors:manage`: system `ADMIN` (holds every permission) or a custom role such as `VENDOR_MANAGER`. The check is `@PreAuthorize("hasAuthority('vendors:manage')")` on the method, see [07-roles-and-permissions.md](../01-cross-cutting/07-roles-and-permissions.md). `approvedBy` / `changedBy` record that caller's user id.
+- **Who can do this:** "Admin" in §3–§6 means any caller whose effective permissions include `vendors:manage`: system `ADMIN` or a custom role such as `VENDOR_MANAGER`. The check is gateway rule `vendors-manage`; vendor-service does not repeat it, see [07-roles-and-permissions.md](../01-cross-cutting/07-roles-and-permissions.md). `approvedBy` / `changedBy` record that caller's user id.
 - **Why grant first and never inside the transaction:** an HTTP call inside a DB transaction holds a pooled connection and row locks for as long as the remote call takes (up to 2 s × retries), and a remote side effect can't be rolled back by the DB anyway. So we call first, then commit locally.
-- **Failure between grant and commit is harmless:** product, inventory and order services resolve the vendor with `GET /internal/v1/vendors/by-user/{userId}` and require `status == APPROVED`. A `VENDOR` role on a `PENDING` vendor unlocks nothing.
+- **Failure between grant and commit is harmless:** product, inventory and order services resolve the vendor with `GET /internal/vendors/by-user/{userId}` and require `status == APPROVED`. A `VENDOR` role on a `PENDING` vendor unlocks nothing.
 - **Re‑running approve is safe:** the status is still `PENDING`, so the state check passes again. user-service treats a duplicate `GRANT` as a no‑op and returns 200.
 - Retries: the grant is idempotent, so `UserClient` retries up to 2× (backoff from 200 ms) on connect errors, timeouts and 503. It never retries other 4xx.
 - Optimistic locking (`version`) makes two admins approving at once safe: the loser gets `409 INVALID_VENDOR_STATE`.
-- The new role reaches the vendor's JWT on their **next refresh** (≤ 15 min, or immediately if the client refreshes). The MCP chat client refreshes automatically after a `FORBIDDEN` right after approval.
+- The new role reaches the vendor's ID token (and so the gateway's `X-User-Roles` / `X-User-Permissions`) on their **next refresh** (≤ 15 min, or immediately if the client refreshes). The MCP chat client refreshes automatically after a `FORBIDDEN` right after approval.
 
 ---
 
@@ -157,8 +158,7 @@ sequenceDiagram
     participant DB as vendor_db
     participant NS as notification-service
 
-    A->>VS: POST /api/v1/admin/vendors/{vendorId}/reject {"reason": "..."} (via gateway)
-    VS->>VS: PreAuthorize hasAuthority vendors:manage (missing → 403 FORBIDDEN)
+    A->>VS: POST /api/vendors/{vendorId}/reject {"reason": "..."} (via gateway, rule vendors-manage)
     VS->>VS: validate reason (5 to 500 chars)
     alt reason missing or invalid
         VS-->>A: 400 VALIDATION_FAILED
@@ -173,15 +173,15 @@ sequenceDiagram
                 VS->>DB: UPDATE vendors SET status=REJECTED, rejection_reason=? WHERE id=? AND version=?
                 VS->>DB: INSERT vendor_status_history (PENDING → REJECTED, reason)
             end
-            VS--)NS: POST /internal/v1/notifications {USER, VENDOR_REJECTED, reason in message}
-            VS-->>A: 200 VendorAdminResponse (REJECTED)
+            VS--)NS: POST /internal/notifications {USER, VENDOR_REJECTED, reason in message}
+            VS-->>A: 200 VendorDetailResponse (REJECTED)
         end
     end
 ```
 
 **Notes**
 - No remote call: the user never received the `VENDOR` role, so there is nothing to revoke.
-- The applicant sees `rejectionReason` on `GET /api/v1/vendors/me` and can fix the problem and re‑apply (§2).
+- The applicant sees `rejectionReason` on `GET /api/vendors/me` and can fix the problem and re‑apply (§2).
 
 ---
 
@@ -196,8 +196,7 @@ sequenceDiagram
     participant PS as product-service
     participant NS as notification-service
 
-    A->>VS: POST /api/v1/admin/vendors/{vendorId}/suspend {"reason": "..."} (via gateway)
-    VS->>VS: PreAuthorize hasAuthority vendors:manage (missing → 403 FORBIDDEN)
+    A->>VS: POST /api/vendors/{vendorId}/suspend {"reason": "..."} (via gateway, rule vendors-manage)
     VS->>DB: SELECT vendor by id
     alt not found
         VS-->>A: 404 VENDOR_NOT_FOUND
@@ -205,7 +204,7 @@ sequenceDiagram
         VS-->>A: 409 INVALID_VENDOR_STATE
     else APPROVED
         Note over VS,PS: Step 1 - hide products (idempotent, outside TX)
-        VS->>PS: PATCH /internal/v1/products/by-vendor/{vendorId}/visibility {"vendorActive": false}
+        VS->>PS: PATCH /internal/products/by-vendor/{vendorId}/visibility {"vendorActive": false}
         alt product-service down or timed out (after 2 retries)
             PS-->>VS: error
             VS-->>A: 503 DOWNSTREAM_UNAVAILABLE or 504 DOWNSTREAM_TIMEOUT
@@ -220,8 +219,8 @@ sequenceDiagram
                 VS-->>A: 409 INVALID_VENDOR_STATE or 500
                 Note over PS,DB: Products hidden, vendor APPROVED. Matches admin intent. Retry suspend converges.
             else committed
-                VS--)NS: POST /internal/v1/notifications {USER, VENDOR_SUSPENDED, reason}
-                VS-->>A: 200 VendorAdminResponse (SUSPENDED)
+                VS--)NS: POST /internal/notifications {USER, VENDOR_SUSPENDED, reason}
+                VS-->>A: 200 VendorDetailResponse (SUSPENDED)
             end
         end
     end
@@ -245,15 +244,14 @@ sequenceDiagram
     participant PS as product-service
     participant NS as notification-service
 
-    A->>VS: POST /api/v1/admin/vendors/{vendorId}/reactivate (via gateway)
-    VS->>VS: PreAuthorize hasAuthority vendors:manage (missing → 403 FORBIDDEN)
+    A->>VS: POST /api/vendors/{vendorId}/reactivate (via gateway, rule vendors-manage)
     VS->>DB: SELECT vendor by id
     alt not found
         VS-->>A: 404 VENDOR_NOT_FOUND
     else status is not SUSPENDED
         VS-->>A: 409 INVALID_VENDOR_STATE
     else SUSPENDED
-        VS->>PS: PATCH /internal/v1/products/by-vendor/{vendorId}/visibility {"vendorActive": true}
+        VS->>PS: PATCH /internal/products/by-vendor/{vendorId}/visibility {"vendorActive": true}
         alt product-service error
             VS-->>A: 503 DOWNSTREAM_UNAVAILABLE or 504 DOWNSTREAM_TIMEOUT
             Note over VS,DB: Vendor still SUSPENDED. Admin retries.
@@ -267,8 +265,8 @@ sequenceDiagram
                 VS-->>A: 409 INVALID_VENDOR_STATE or 500
                 Note over PS,DB: Products visible, vendor SUSPENDED. Admin intended reactivation. Retry converges.
             else committed
-                VS--)NS: POST /internal/v1/notifications {USER, VENDOR_APPROVED, "Your store is active again"}
-                VS-->>A: 200 VendorAdminResponse (APPROVED)
+                VS--)NS: POST /internal/notifications {USER, VENDOR_APPROVED, "Your store is active again"}
+                VS-->>A: 200 VendorDetailResponse (APPROVED)
             end
         end
     end
@@ -290,12 +288,12 @@ sequenceDiagram
     participant VS as vendor-service
     participant DB as vendor_db
 
-    V->>GW: PUT /api/v1/vendors/me {storeName, description, ...} (JWT)
-    GW->>VS: forward
-    VS->>VS: Bean Validation
-    alt token has no VENDOR role (e.g. approved but not refreshed yet)
-        VS-->>V: 403 FORBIDDEN
-    else VENDOR role
+    V->>GW: PUT /api/vendors/me {storeName, description, ...} (JWT)
+    alt gateway rule vendor-store-update: no store:manage (e.g. approved but token not refreshed yet)
+        GW-->>V: 403 FORBIDDEN
+    else store:manage
+        GW->>VS: forward + X-User-* headers
+        VS->>VS: GatewayUserFilter → CurrentUser, Bean Validation
         VS->>DB: SELECT * FROM vendors WHERE user_id = :sub
         alt no row
             VS-->>V: 404 VENDOR_NOT_FOUND
@@ -320,9 +318,9 @@ sequenceDiagram
 ```
 
 **Notes**
-- Ownership comes from the JWT `sub`. There is no `vendorId` in the path, so BOLA is impossible.
+- Ownership comes from `X-User-Id` (the token `sub`, set by the gateway). There is no `vendorId` in the path, so BOLA is impossible.
 - No history row is written because the status doesn't change. `updated_at` records the edit.
-- product-service fetches store names live through `POST /internal/v1/vendors/batch`, so a rename shows up in product listings without any extra call.
+- product-service fetches store names live through `POST /internal/vendors/batch`, so a rename shows up in product listings without any extra call.
 
 ---
 
@@ -338,11 +336,11 @@ sequenceDiagram
     participant VS as vendor-service
     participant DB as vendor_db
 
-    V->>PS: POST /api/v1/vendor/products (via gateway, JWT)
-    PS->>PS: hasRole VENDOR, passes
+    V->>PS: POST /api/products (via gateway, JWT)
+    Note over V,PS: gateway rule product-create (store:manage) already passed
     PS->>PS: cache lookup userId → VendorSummary (TTL 60 s)
     alt cache miss
-        PS->>VS: GET /internal/v1/vendors/by-user/{userId} (X-Internal-Token)
+        PS->>VS: GET /internal/vendors/by-user/{userId} (X-User-Id, X-Correlation-Id)
         VS->>DB: SELECT * FROM vendors WHERE user_id = ?
         alt no row
             VS-->>PS: 404 VENDOR_NOT_FOUND
@@ -375,10 +373,9 @@ sequenceDiagram
     participant VS as vendor-service
     participant DB as vendor_db
 
-    NS->>VS: POST /internal/v1/vendors/batch {"vendorIds": [v1, v2]} (X-Internal-Token)
-    alt token missing or wrong
-        VS-->>NS: 401 INVALID_INTERNAL_TOKEN
-    else more than 100 ids or bad UUID
+    NS->>VS: POST /internal/vendors/batch {"vendorIds": [v1, v2]} (X-Correlation-Id)
+    Note over NS,VS: no token check: reachable only on the private network
+    alt more than 100 ids or bad UUID
         VS-->>NS: 400 VALIDATION_FAILED
     else valid
         VS->>DB: SELECT * FROM vendors WHERE id IN (v1, v2)
@@ -391,3 +388,44 @@ sequenceDiagram
 - Unknown ids are omitted, never an error, so a caller with one stale id still gets the rest.
 - The call is read‑only, so notification-service may retry it.
 - vendor-service itself never sends `recipientType: VENDOR` (it uses `USER` with the known `userId`), so this lookup never forms a vendor → notification → vendor loop.
+
+---
+
+## 10. Store directory: public view vs `vendors:read` view
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor C as Caller (anonymous, user, or holder of vendors:read)
+    participant GW as api-gateway
+    participant VS as vendor-service
+    participant DB as vendor_db
+
+    C->>GW: GET /api/vendors/{vendorId} (JWT optional)
+    GW->>GW: gateway rule catalog-public (PUBLIC)
+    GW->>GW: strip client-sent X-User-* headers
+    GW->>VS: forward + X-User-* headers when a valid token was sent
+    VS->>VS: GatewayUserFilter: X-User-Permissions → reactive context (GatewayPermissions), even without X-User-Id
+    VS->>VS: CurrentUserResolver.hasPermission(vendors:read)
+    alt vendors:read present
+        VS->>DB: load vendor (any status) + status history
+        alt not found
+            VS-->>C: 404 VENDOR_NOT_FOUND
+        else found
+            VS-->>C: 200 VendorDetailResponse (all fields + statusHistory)
+        end
+    else absent (anonymous, plain user, vendor)
+        VS->>DB: load vendor
+        alt not found or not APPROVED
+            VS-->>C: 404 VENDOR_NOT_FOUND
+        else APPROVED
+            VS-->>C: 200 VendorDetailResponse (public fields only)
+        end
+    end
+```
+
+**Notes**
+- `GET /api/vendors` follows the same split: the public view lists `APPROVED` vendors sorted by `storeName,asc` and ignores `status` / `sort`; the `vendors:read` view honours `status` and `sort` (`createdAt,desc` by default) and adds the private fields, without `statusHistory`.
+- Both views use one record, `VendorDetailResponse`. Fields a view does not fill are `null` and omitted by the `non_null` Jackson setting, so the public JSON is unchanged.
+- vendor-service does not check where `X-User-Permissions` came from: a request carrying `vendors:read` in that header gets the full view, with or without `X-User-Id`. This is safe because the gateway strips client-sent `X-User-*` headers and the service is reachable only through the gateway or the private network (`server.address: 127.0.0.1`).
+- `GET /api/vendors/me` is a literal path and always wins over `/{vendorId}`.

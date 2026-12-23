@@ -1,0 +1,17 @@
+package com.shopmcp.notification.entity;
+
+public enum NotificationType {
+    WELCOME,
+    ORDER_PLACED,
+    ORDER_CONFIRMED,
+    PAYMENT_FAILED,
+    ORDER_CANCELLED,
+    ORDER_SHIPPED,
+    ORDER_DELIVERED,
+    NEW_ORDER_FOR_VENDOR,
+    VENDOR_APPLICATION_RECEIVED,
+    VENDOR_APPROVED,
+    VENDOR_REJECTED,
+    VENDOR_SUSPENDED,
+    LOW_STOCK
+}

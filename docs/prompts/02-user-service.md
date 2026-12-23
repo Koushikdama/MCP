@@ -25,7 +25,7 @@ Implement exactly:
 - This service validates its own tokens too (resource server pointing at its own JWKS, or a local decoder with the public key).
 
 Tests: signup duplicate email 409; signin wrong password increments attempts and locks on 5th; refresh rotation + reuse
-detection; USER gets 403 on /api/v1/admin/users; a custom role with users:read can list users but gets 403 on status
+detection; USER gets 403 on /api/admin/users; a custom role with users:read can list users but gets 403 on status
 change; deleting an assigned role → 409 ROLE_IN_USE; revoking the last admin → 409 LAST_ADMIN; system role edit → 409; user A cannot update user B's address (404); JWKS returns the kid.
 Follow the sequence diagrams in 04-sequence-flows.md for ordering and transaction boundaries.
 ```

@@ -80,11 +80,11 @@ One row per user who has ever applied. The row is updated in place through the w
 | Name | Columns | Purpose |
 |---|---|---|
 | `PRIMARY` | `id` | Lookup by id |
-| `uk_vendors_user_id` | `user_id` | One vendor per user. Also serves `GET /internal/v1/vendors/by-user/{userId}` |
+| `uk_vendors_user_id` | `user_id` | One vendor per user. Also serves `GET /internal/vendors/by-user/{userId}` |
 | `uk_vendors_store_name` | `store_name` | Unique store names |
 | `uk_vendors_slug` | `slug` | Unique slugs |
 | `idx_vendors_status_store_name` | `status, store_name` | Public list (`status = 'APPROVED' ORDER BY store_name`) |
-| `idx_vendors_status_created_at` | `status, created_at` | Admin list filtered by status, newest first |
+| `idx_vendors_status_created_at` | `status, created_at` | `GET /api/vendors` with `vendors:read`, filtered by status, newest first |
 
 > **Search note:** `?search=` uses `store_name LIKE CONCAT('%', :term, '%')`. A leading wildcard can't use an index, which is fine at marketplace scale (hundreds to low thousands of vendors). Escape `%`, `_` and `\` in the term before binding it.
 

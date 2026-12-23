@@ -2,11 +2,11 @@
 
 | # | Method | Path | Access | Description |
 |---|---|---|---|---|
-| 1 | POST | `/api/v1/chat` | 👤 | Send a message, get the full reply (JSON) |
-| 2 | POST | `/api/v1/chat/stream` | 👤 | Send a message, get the reply as Server‑Sent Events |
-| 3 | GET | `/api/v1/chat/conversations` | 👤 (own) | List my conversations (paged) |
-| 4 | GET | `/api/v1/chat/conversations/{conversationId}` | 👤 (own) | One conversation with its messages |
-| 5 | DELETE | `/api/v1/chat/conversations/{conversationId}` | 👤 (own) | Delete a conversation and its messages |
+| 1 | POST | `/api/chat` | 👤 | Send a message, get the full reply (JSON) |
+| 2 | POST | `/api/chat/stream` | 👤 | Send a message, get the reply as Server‑Sent Events |
+| 3 | GET | `/api/chat/conversations` | 👤 (own) | List my conversations (paged) |
+| 4 | GET | `/api/chat/conversations/{conversationId}` | 👤 (own) | One conversation with its messages |
+| 5 | DELETE | `/api/chat/conversations/{conversationId}` | 👤 (own) | Delete a conversation and its messages |
 
 Base URLs: via gateway `http://localhost:8080` (route timeout 120 s, gateway chat limit 20/min/user) or directly `http://localhost:8091`.
 
@@ -18,8 +18,8 @@ Common response header: `X-Correlation-Id` (always).
 
 | | |
 |---|---|
-| Method & path | `POST /api/v1/chat` |
-| Via gateway | `http://localhost:8080/api/v1/chat` |
+| Method & path | `POST /api/chat` |
+| Via gateway | `http://localhost:8080/api/chat` |
 | Access | 👤 any signed‑in user. Conversation must be own. Tools offered depend on the JWT's roles **and** permissions (`ToolAccessRules`) |
 | Idempotent | No. Each call is a new user message. Tool side effects are protected by mcp-server: checkout/pay keys are derived from the message id, and destructive tools need confirmation |
 
@@ -130,14 +130,14 @@ Example: an admin grants a role (second turn, after confirming the preview). The
 
 ```json
 {"type":"https://shopmcp.dev/errors/message-too-long","title":"Message too long","status":400,
- "detail":"Messages can be at most 2000 characters (got 2417).","instance":"/api/v1/chat",
+ "detail":"Messages can be at most 2000 characters (got 2417).","instance":"/api/chat",
  "code":"MESSAGE_TOO_LONG","correlationId":"c0a8012e-7f3a-4c1e-9a7a-2b1d5f0c9e11","timestamp":"2026-10-14T10:05:00.120Z"}
 ```
 
 **curl example**
 
 ```bash
-curl -s -X POST http://localhost:8080/api/v1/chat \
+curl -s -X POST http://localhost:8080/api/chat \
   -H "Authorization: Bearer $ASHA" -H 'Content-Type: application/json' \
   -d '{"message":"find earbuds under 2000 and add the cheapest to my cart"}' | jq
 ```
@@ -148,8 +148,8 @@ curl -s -X POST http://localhost:8080/api/v1/chat \
 
 | | |
 |---|---|
-| Method & path | `POST /api/v1/chat/stream` |
-| Via gateway | `http://localhost:8080/api/v1/chat/stream` (SSE passes through unbuffered, 120 s timeout) |
+| Method & path | `POST /api/chat/stream` |
+| Via gateway | `http://localhost:8080/api/chat/stream` (SSE passes through unbuffered, 120 s timeout) |
 | Access | 👤 (same as #1) |
 | Idempotent | No (same as #1) |
 
@@ -245,7 +245,7 @@ data: {"code":"MCP_SERVER_UNAVAILABLE","message":"The shop assistant can't reach
 **curl example**
 
 ```bash
-curl -N -X POST http://localhost:8080/api/v1/chat/stream \
+curl -N -X POST http://localhost:8080/api/chat/stream \
   -H "Authorization: Bearer $ASHA" -H 'Content-Type: application/json' -H 'Accept: text/event-stream' \
   -d '{"message":"find earbuds under 2000 and add the cheapest to my cart"}'
 ```
@@ -256,8 +256,8 @@ curl -N -X POST http://localhost:8080/api/v1/chat/stream \
 
 | | |
 |---|---|
-| Method & path | `GET /api/v1/chat/conversations` |
-| Via gateway | `http://localhost:8080/api/v1/chat/conversations` |
+| Method & path | `GET /api/chat/conversations` |
+| Via gateway | `http://localhost:8080/api/chat/conversations` |
 | Access | 👤 own only (filtered by JWT `sub`) |
 | Idempotent | yes |
 
@@ -298,7 +298,7 @@ curl -N -X POST http://localhost:8080/api/v1/chat/stream \
 
 **curl example**
 ```bash
-curl -s "http://localhost:8080/api/v1/chat/conversations?page=0&size=20" -H "Authorization: Bearer $ASHA" | jq
+curl -s "http://localhost:8080/api/chat/conversations?page=0&size=20" -H "Authorization: Bearer $ASHA" | jq
 ```
 
 ---
@@ -307,8 +307,8 @@ curl -s "http://localhost:8080/api/v1/chat/conversations?page=0&size=20" -H "Aut
 
 | | |
 |---|---|
-| Method & path | `GET /api/v1/chat/conversations/{conversationId}` |
-| Via gateway | `http://localhost:8080/api/v1/chat/conversations/{conversationId}` |
+| Method & path | `GET /api/chat/conversations/{conversationId}` |
+| Via gateway | `http://localhost:8080/api/chat/conversations/{conversationId}` |
 | Access | 👤 own. Others' → 404 |
 | Idempotent | yes |
 
@@ -362,7 +362,7 @@ curl -s "http://localhost:8080/api/v1/chat/conversations?page=0&size=20" -H "Aut
 
 **curl example**
 ```bash
-curl -s "http://localhost:8080/api/v1/chat/conversations/0b9f3c1a-6e2d-4a8b-9c7f-1d2e3f4a5b6c?includeTools=true" \
+curl -s "http://localhost:8080/api/chat/conversations/0b9f3c1a-6e2d-4a8b-9c7f-1d2e3f4a5b6c?includeTools=true" \
   -H "Authorization: Bearer $ASHA" | jq
 ```
 
@@ -372,8 +372,8 @@ curl -s "http://localhost:8080/api/v1/chat/conversations/0b9f3c1a-6e2d-4a8b-9c7f
 
 | | |
 |---|---|
-| Method & path | `DELETE /api/v1/chat/conversations/{conversationId}` |
-| Via gateway | `http://localhost:8080/api/v1/chat/conversations/{conversationId}` |
+| Method & path | `DELETE /api/chat/conversations/{conversationId}` |
+| Via gateway | `http://localhost:8080/api/chat/conversations/{conversationId}` |
 | Access | 👤 own. Others' → 404 |
 | Idempotent | Effectively yes (a second call → 404) |
 
@@ -404,7 +404,7 @@ curl -s "http://localhost:8080/api/v1/chat/conversations/0b9f3c1a-6e2d-4a8b-9c7f
 **curl example**
 ```bash
 curl -s -o /dev/null -w '%{http_code}\n' -X DELETE \
-  http://localhost:8080/api/v1/chat/conversations/0b9f3c1a-6e2d-4a8b-9c7f-1d2e3f4a5b6c -H "Authorization: Bearer $ASHA"
+  http://localhost:8080/api/chat/conversations/0b9f3c1a-6e2d-4a8b-9c7f-1d2e3f4a5b6c -H "Authorization: Bearer $ASHA"
 ```
 
 ---

@@ -1,246 +1,112 @@
 # 10.3 — Payment Service: API Endpoints
 
-Public endpoints are called through the gateway (`http://localhost:8080`) with a JWT. Internal endpoints are called by order-service directly (`lb://payment-service`, locally `http://localhost:8087`) with `X-Internal-Token`. Errors follow RFC 9457 with a stable `code` ([01 §4.2](../01-cross-cutting/01-api-conventions.md#42-error-response--rfc-9457-problem-details)). `null` fields are omitted from every response.
+Public endpoints are called through the gateway (`http://localhost:8080`) with a Firebase ID token; the gateway validates it and forwards the caller as `X-User-*` headers. Internal endpoints are called by order-service directly (`shopmcp.services.payment-service`, locally `http://localhost:8087`) without any token: they are protected by the network (`server.address: 127.0.0.1`, or a private network where only the gateway is exposed). Errors follow RFC 9457 with a stable `code` ([01 §4.2](../01-cross-cutting/01-api-conventions.md#42-error-response--rfc-9457-problem-details)). `null` fields are omitted from every response.
 
-Sample data: customer **Asha Rao** (`userId 3f2b8c1e-5d4a-4e7b-9a10-6c2d8e4f1a22`, token `$TOKEN`), order **ORD‑20261014‑7KQ2M9** (`7c9e6679-7425-40de-944b-e07fc1f90ae7`, total ₹2,647.00), payment `4a3b2c1d-9e8f-4a7b-8c6d-5e4f3a2b1c0d`. Admin token `$ADMIN_TOKEN` (any token holding `payments:read` works the same for #3).
+Sample data: customer **Asha Rao** (`userId 3f2b8c1e-5d4a-4e7b-9a10-6c2d8e4f1a22`, token `$TOKEN`), order **ORD‑20261014‑7KQ2M9** (`7c9e6679-7425-40de-944b-e07fc1f90ae7`, total ₹2,647.00), payment `4a3b2c1d-9e8f-4a7b-8c6d-5e4f3a2b1c0d`. Staff token `$ADMIN_TOKEN` (any token whose effective permissions include `payments:read` works the same).
 
-> **Admin access is permission-based.** The admin endpoint checks `@PreAuthorize("hasAuthority('payments:read')")`, never a role name. System `ADMIN` holds every permission; custom roles (e.g. `SUPPORT_AGENT`, `ORDER_MANAGER`) may hold `payments:read`. See [07-roles-and-permissions.md](../01-cross-cutting/07-roles-and-permissions.md) (catalog §3, enforcement §7.2).
+> **Access is decided by the gateway; scoping by this service.** Gateway rule `payments-read` lets `GET /api/payments` and `GET /api/payments/*` through when the caller holds `payments:read` or `payments:read:own`; anyone else gets `403 FORBIDDEN` from the gateway and never reaches payment-service. The gateway strips client-sent `X-User-*` headers and forwards `X-User-Id`, `X-User-Email`, `X-User-Name`, `X-User-Roles` and `X-User-Permissions` (the caller's effective permissions, comma-joined). payment-service validates no token; it reads `X-User-Permissions` only together with `X-User-Id` (without a user it is ignored and the call gets `401`) and uses it to pick the view: with `payments:read` the caller sees every payment (staff view, includes `userId`); otherwise only their own payments (own view, `userId` omitted). The service has no role or permission guards of its own. See [07-roles-and-permissions.md](../01-cross-cutting/07-roles-and-permissions.md).
 
 ## Summary
 
 | # | Method | Path | Access | Description |
 |---|---|---|---|---|
-| 1 | GET | `/api/v1/payments?orderId={orderId}` | 👤 (own) | All of the caller's payment attempts for one order, newest first (array, not paged) |
-| 2 | GET | `/api/v1/payments/{paymentId}` | 👤 (own) | One of the caller's payments with its refunds |
-| 3 | GET | `/api/v1/admin/payments` | 🔑 `payments:read` | Payment ledger with filters (status, order, user, date range), paged and sorted |
-| 4 | POST | `/internal/v1/payments` | 🔒 internal (order-service) | Charge an order. Idempotent by `idempotencyKey`. A decline returns 201 with `status: FAILED` |
-| 5 | POST | `/internal/v1/payments/{paymentId}/refunds` | 🔒 internal (order-service) | Full refund of a succeeded payment. Idempotent by `idempotencyKey` |
+| 1 | GET | `/api/payments` | gateway rule `payments-read` | `payments:read`: payment ledger with filters (status, order, user, date range), paged and sorted. Otherwise: the caller's payment attempts for one order (`orderId` required), newest first, paged |
+| 2 | GET | `/api/payments/{paymentId}` | gateway rule `payments-read` | One payment with its refunds. `payments:read`: any payment. Otherwise: own payments only |
+| 3 | POST | `/internal/payments` | 🔒 internal (order-service) | Charge an order. Idempotent by `idempotencyKey`. A decline returns 201 with `status: FAILED` |
+| 4 | POST | `/internal/payments/{paymentId}/refunds` | 🔒 internal (order-service) | Full refund of a succeeded payment. Idempotent by `idempotencyKey` |
 
-Legend: 👤 any signed‑in user · 🔑 `perm` = requires that permission (ADMIN or any role holding it) · 🔒 `X-Internal-Token`, not routed by the gateway.
+Legend: gateway rule `<id>` = the gateway's access rule for that path (permission any-of) · 🔒 internal: no token, reachable only from the same machine / private network, not routed by the gateway.
+
+Both public endpoints return the same `PaymentResponse` record. `userId` is filled only in the `payments:read` view and is omitted (null) in the own view. Both views of the list return `PageResponse<PaymentResponse>`.
 
 ---
 
-## 1. List my payments for an order
+## 1. List payments
 
 | | |
 |---|---|
-| Method & path | `GET /api/v1/payments?orderId={orderId}` |
-| Via gateway | `http://localhost:8080/api/v1/payments?orderId=7c9e6679-7425-40de-944b-e07fc1f90ae7` |
-| Access | 👤 (own): rows are filtered by `user_id = JWT sub` in SQL |
+| Method & path | `GET /api/payments` |
+| Via gateway | `http://localhost:8080/api/payments?orderId=7c9e6679-7425-40de-944b-e07fc1f90ae7` (own view), `http://localhost:8080/api/payments?status=SUCCEEDED&page=0&size=20` (`payments:read` view) |
+| Access | gateway rule `payments-read`. Scoping in `PaymentController.list`: `payments:read` → whole ledger; otherwise rows are filtered by `userId = X-User-Id` in the query |
 | Idempotent | yes (read‑only) |
 
 **Request headers**
 
 | Header | Required | Value |
 |---|---|---|
-| `Authorization` | yes | `Bearer <access JWT>` |
+| `Authorization` | yes (client → gateway) | `Bearer <Firebase ID token>`. Validated by the gateway only; payment-service never reads it |
+| `X-User-Id` | set by the gateway | Token `sub`. Missing → `401 UNAUTHORIZED` from payment-service |
+| `X-User-Email`, `X-User-Name` | set by the gateway | URL-encoded UTF-8, omitted if absent. Not used here |
+| `X-User-Roles` | set by the gateway | Comma-joined roles. No role checks in payment-service |
+| `X-User-Permissions` | set by the gateway | Caller's effective permissions, comma-joined. Ignored without `X-User-Id` |
 | `X-Correlation-Id` | no | Generated by the gateway if missing |
 
-**Path / query parameters**
+**Path / query parameters** (bound to `PaymentSearchRequest` with `@Valid @ModelAttribute`)
 
-| Name | In | Type | Required | Default | Validation |
-|---|---|---|---|---|---|
-| `orderId` | query | `String` | yes | — | UUID format |
+| Name | In | Type | Required | Default | Validation | Own view |
+|---|---|---|---|---|---|---|
+| `status` | query | `PaymentStatus` | no | — | `SUCCEEDED`, `FAILED` or `REFUNDED` | ignored |
+| `orderId` | query | `String` | own view: yes; `payments:read`: no | — | UUID | required |
+| `userId` | query | `String` | no | — | UUID | ignored (always the caller) |
+| `from` | query | `Instant` | no | — | ISO‑8601 instant (`2026-10-14T00:00:00Z`). `createdAt >= from` | ignored |
+| `to` | query | `Instant` | no | — | ISO‑8601 instant. `createdAt < to`. Must be after `from` | ignored |
+| `page` | query | `int` | no | `0` | `>= 0` | applied |
+| `size` | query | `int` | no | `20` | `1..100` | applied |
+| `sort` | query | `String` | no | `createdAt,desc` | `createdAt` or `amount`, optional `,asc` / `,desc`. Any other field → 400 | ignored (always newest first) |
 
-**Request body**: none.
-
-**Processing flow**
-1. Security filter chain validates the JWT (signature, `exp`, `iss`, `aud`). Invalid → 401.
-2. Validate `orderId` (present, UUID). Otherwise → `400 VALIDATION_FAILED`.
-3. `CurrentUserResolver` reads `userId` from the JWT `sub`.
-4. `PaymentRepository.findByOrderIdAndUserIdOrderByCreatedAtDesc(orderId, userId)`:
-   `SELECT … FROM payments WHERE order_id = ? AND user_id = ? ORDER BY created_at DESC`.
-5. If no rows → return `[]`. An order that belongs to someone else, or does not exist, gives the same empty array, so the endpoint never confirms that an order id exists.
-6. Load refunds with one query `RefundRepository.findByPaymentIdIn(ids)` and group them by `paymentId`.
-7. Map each payment with `PaymentMapper.toResponse` → `200` JSON array.
-
-> **Why an array and not `PageResponse`:** an order has very few payment attempts (order-service only accepts payment while the order is `PENDING_PAYMENT` / `PAYMENT_FAILED`, within 15 minutes), so the list is naturally small and bounded. This is a deliberate exception to the pagination convention in [01 §4.1](../01-cross-cutting/01-api-conventions.md#41-pagination).
-
-**Success response**: `200 OK`
-
-```json
-[
-  {
-    "id": "4a3b2c1d-9e8f-4a7b-8c6d-5e4f3a2b1c0d",
-    "orderId": "7c9e6679-7425-40de-944b-e07fc1f90ae7",
-    "amount": 2647.00,
-    "currency": "INR",
-    "method": "CARD",
-    "status": "SUCCEEDED",
-    "providerReference": "MOCK-8F3K2L",
-    "cardBrand": "VISA",
-    "cardLast4": "4242",
-    "refundedAmount": 0.00,
-    "refunds": [],
-    "createdAt": "2026-10-14T10:16:02Z",
-    "updatedAt": "2026-10-14T10:16:02Z"
-  }
-]
-```
-
-**Error responses**
-
-| Status | Code | When |
-|---|---|---|
-| 400 | `VALIDATION_FAILED` | `orderId` missing or not a UUID |
-| 401 | `UNAUTHORIZED` | Missing or invalid token |
-| 401 | `TOKEN_EXPIRED` | Token `exp` passed |
-
-**curl example**
-
-```bash
-curl -s "http://localhost:8080/api/v1/payments?orderId=7c9e6679-7425-40de-944b-e07fc1f90ae7" \
-  -H "Authorization: Bearer $TOKEN"
-```
-
----
-
-## 2. Get one of my payments
-
-| | |
-|---|---|
-| Method & path | `GET /api/v1/payments/{paymentId}` |
-| Via gateway | `http://localhost:8080/api/v1/payments/4a3b2c1d-9e8f-4a7b-8c6d-5e4f3a2b1c0d` |
-| Access | 👤 (own): `findByIdAndUserId`. Someone else's payment → 404 |
-| Idempotent | yes (read‑only) |
-
-**Request headers**
-
-| Header | Required | Value |
-|---|---|---|
-| `Authorization` | yes | `Bearer <access JWT>` |
-| `X-Correlation-Id` | no | |
-
-**Path / query parameters**
-
-| Name | In | Type | Required | Default | Validation |
-|---|---|---|---|---|---|
-| `paymentId` | path | `String` | yes | — | UUID format |
+All parameters are validated in both views, so a malformed value is a `400` even where the own view would ignore it.
 
 **Request body**: none.
 
 **Processing flow**
-1. JWT validated by the security filter chain. Invalid → 401.
-2. Validate `paymentId` (UUID). Otherwise → `400 VALIDATION_FAILED`.
-3. `PaymentRepository.findByIdAndUserId(paymentId, userId)`: `WHERE id = ? AND user_id = ?`. Ownership is part of the query, never "load, then compare".
-4. Empty → `404 PAYMENT_NOT_FOUND` (same response for "does not exist" and "not yours").
-5. `RefundRepository.findByPaymentIdOrderByCreatedAtAsc(paymentId)`.
-6. `PaymentMapper.toResponse(payment, refunds)` → `200`.
+1. `GatewayUserFilter` builds the caller from the gateway's `X-User-*` headers (the token was already validated by the gateway). No `X-User-Id` → `401 UNAUTHORIZED` from `CurrentUserResolver`.
+2. Bind and validate `PaymentSearchRequest`. Unknown `status`, bad UUID, `size > 100`, disallowed `sort` field or `from >= to` → `400 VALIDATION_FAILED` with `errors[]`.
+3. `CurrentUserResolver.currentUser()` gives `X-User-Id` and the permissions forwarded by the gateway in `X-User-Permissions`.
+4. **With `payments:read`** → `PaymentQueryService.search(request)`:
+   - Build `PaymentSearchCriteria` and the sort (`createdAt` or `amount`).
+   - `PaymentQueryRepository.search(criteria, sort, page)` and `count(criteria)` run with the same filters; `Mono.zip` combines them.
+   - Load refunds for the page ids in one `findByPaymentIdIn` query.
+   - Map with `PaymentMapper.toResponse` (includes `userId`) → `PageResponse<PaymentResponse>` → `200`.
+5. **Otherwise (own view)**:
+   - `orderId` missing → `400 VALIDATION_FAILED` (`errors[0].field = orderId`).
+   - `PaymentQueryService.findOwnByOrder(userId, orderId, page)` → `PaymentRepository.findByOrderIdAndUserIdOrderByCreatedAtDesc(orderId, userId)`: filtered by `orderId` and `userId`, newest first.
+   - The requested `page`/`size` slice is cut from that list (an order has only a handful of attempts). `totalElements` is the number of the caller's attempts for the order.
+   - Load refunds for the slice with one `findByPaymentIdIn` query, map each payment with `PaymentMapper.toOwnResponse` (no `userId`) → `PageResponse<PaymentResponse>` → `200`.
+   - An order that belongs to someone else, or does not exist, gives the same empty page, so the endpoint never confirms that an order id exists.
 
-**Success response**: `200 OK`
+> **One response shape:** the own view used to return a bare JSON array. Both views now return `PageResponse` ([01 §4.1](../01-cross-cutting/01-api-conventions.md#41-pagination)), so clients parse one shape for `GET /api/payments`.
 
-```json
-{
-  "id": "4a3b2c1d-9e8f-4a7b-8c6d-5e4f3a2b1c0d",
-  "orderId": "7c9e6679-7425-40de-944b-e07fc1f90ae7",
-  "amount": 2647.00,
-  "currency": "INR",
-  "method": "CARD",
-  "status": "SUCCEEDED",
-  "providerReference": "MOCK-8F3K2L",
-  "cardBrand": "VISA",
-  "cardLast4": "4242",
-  "refundedAmount": 0.00,
-  "refunds": [],
-  "createdAt": "2026-10-14T10:16:02Z",
-  "updatedAt": "2026-10-14T10:16:02Z"
-}
-```
-
-A declined UPI attempt looks like this (`failureCode`/`failureReason` present, `upiIdMasked` instead of card fields):
+**Success response (own view)**: `200 OK` (`GET /api/payments?orderId=7c9e6679-7425-40de-944b-e07fc1f90ae7`)
 
 ```json
 {
-  "id": "c2d3e4f5-6a7b-4c8d-9e0f-1a2b3c4d5e6f",
-  "orderId": "b1f4e7a2-3c5d-4e8f-9a0b-1c2d3e4f5a6b",
-  "amount": 1299.00,
-  "currency": "INR",
-  "method": "UPI",
-  "status": "FAILED",
-  "failureCode": "UPI_DECLINED",
-  "failureReason": "The UPI payment was declined by the payer's bank.",
-  "providerReference": "MOCK-7QH2ZD",
-  "upiIdMasked": "fa****@upi",
-  "refundedAmount": 0.00,
-  "refunds": [],
-  "createdAt": "2026-10-13T18:42:10Z",
-  "updatedAt": "2026-10-13T18:42:10Z"
+  "content": [
+    {
+      "id": "4a3b2c1d-9e8f-4a7b-8c6d-5e4f3a2b1c0d",
+      "orderId": "7c9e6679-7425-40de-944b-e07fc1f90ae7",
+      "amount": 2647.00,
+      "currency": "INR",
+      "method": "CARD",
+      "status": "SUCCEEDED",
+      "providerReference": "MOCK-8F3K2L",
+      "cardBrand": "VISA",
+      "cardLast4": "4242",
+      "refundedAmount": 0.00,
+      "refunds": [],
+      "createdAt": "2026-10-14T10:16:02Z",
+      "updatedAt": "2026-10-14T10:16:02Z"
+    }
+  ],
+  "page": 0,
+  "size": 20,
+  "totalElements": 1,
+  "totalPages": 1,
+  "first": true,
+  "last": true
 }
 ```
 
-**Error responses**
-
-| Status | Code | When |
-|---|---|---|
-| 400 | `VALIDATION_FAILED` | `paymentId` is not a UUID |
-| 401 | `UNAUTHORIZED` / `TOKEN_EXPIRED` | Missing, invalid or expired token |
-| 404 | `PAYMENT_NOT_FOUND` | No such payment, or it belongs to another user |
-
-```json
-{
-  "type": "https://shopmcp.dev/errors/payment-not-found",
-  "title": "Payment not found",
-  "status": 404,
-  "detail": "Payment 5f6e7d8c-1b2a-4c3d-9e8f-7a6b5c4d3e2f was not found.",
-  "instance": "/api/v1/payments/5f6e7d8c-1b2a-4c3d-9e8f-7a6b5c4d3e2f",
-  "code": "PAYMENT_NOT_FOUND",
-  "traceId": "4bf92f3577b34da6a3ce929d0e0e4736",
-  "correlationId": "c0a8012e-7f3a-4c1e-9a7a-2b1d5f0c9e11",
-  "timestamp": "2026-10-14T10:20:11.402Z"
-}
-```
-
-**curl example**
-
-```bash
-curl -s http://localhost:8080/api/v1/payments/4a3b2c1d-9e8f-4a7b-8c6d-5e4f3a2b1c0d \
-  -H "Authorization: Bearer $TOKEN"
-```
-
----
-
-## 3. Admin: list payments
-
-| | |
-|---|---|
-| Method & path | `GET /api/v1/admin/payments` |
-| Via gateway | `http://localhost:8080/api/v1/admin/payments?status=SUCCEEDED&page=0&size=20` |
-| Access | 🔑 `payments:read` (ADMIN or any role holding it); `@PreAuthorize("hasAuthority('payments:read')")`, path rule `/api/v1/admin/**` = authenticated |
-| Idempotent | yes (read‑only) |
-
-**Request headers**
-
-| Header | Required | Value |
-|---|---|---|
-| `Authorization` | yes | `Bearer <access JWT whose permissions include payments:read>` |
-| `X-Correlation-Id` | no | |
-
-**Path / query parameters**
-
-| Name | In | Type | Required | Default | Validation |
-|---|---|---|---|---|---|
-| `status` | query | `PaymentStatus` | no | — | `SUCCEEDED`, `FAILED` or `REFUNDED` |
-| `orderId` | query | `String` | no | — | UUID |
-| `userId` | query | `String` | no | — | UUID |
-| `from` | query | `Instant` | no | — | ISO‑8601 instant (`2026-10-14T00:00:00Z`). `created_at >= from` |
-| `to` | query | `Instant` | no | — | ISO‑8601 instant. `created_at < to`. Must be after `from` |
-| `page` | query | `int` | no | `0` | `>= 0` |
-| `size` | query | `int` | no | `20` | `1..100` |
-| `sort` | query | `String` | no | `createdAt,desc` | `createdAt` or `amount`, optional `,asc` / `,desc`. Any other field → 400 |
-
-**Request body**: none.
-
-**Processing flow**
-1. JWT validated, then `@PreAuthorize("hasAuthority('payments:read')")`. No token → 401, caller lacks `payments:read` → `403 FORBIDDEN`.
-2. Bind query parameters to `AdminPaymentSearchRequest` (`@Valid @ModelAttribute`). Unknown `status`, bad UUID, `size > 100`, disallowed `sort` field or `from >= to` → `400 VALIDATION_FAILED` with `errors[]`.
-3. Build `PaymentSearchCriteria` and a `Pageable` (`sort` field + `id` tie‑breaker in the same direction).
-4. `PaymentQueryRepository` runs two queries with the same `Criteria` (values bound, never concatenated):
-   - `SELECT … FROM payments WHERE <filters> ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?` → `Flux<Payment>`
-   - `SELECT COUNT(*) FROM payments WHERE <filters>` → `Mono<Long>`
-5. `Mono.zip` the page and the count. Load refunds for the page ids in one `findByPaymentIdIn` query.
-6. Map with `PaymentMapper.toAdminResponse` → `PageResponse<AdminPaymentResponse>` → `200`.
-
-**Success response**: `200 OK` (`GET /api/v1/admin/payments?from=2026-10-12T00:00:00Z&to=2026-10-15T00:00:00Z`)
+**Success response (`payments:read` view)**: `200 OK` (`GET /api/payments?from=2026-10-12T00:00:00Z&to=2026-10-15T00:00:00Z`)
 
 ```json
 {
@@ -317,9 +183,9 @@ curl -s http://localhost:8080/api/v1/payments/4a3b2c1d-9e8f-4a7b-8c6d-5e4f3a2b1c
 
 | Status | Code | When |
 |---|---|---|
-| 400 | `VALIDATION_FAILED` | Bad `status`, `orderId`/`userId` not a UUID, unparsable `from`/`to`, `from >= to`, `page < 0`, `size` outside `1..100`, `sort` not `createdAt`/`amount` |
-| 401 | `UNAUTHORIZED` / `TOKEN_EXPIRED` | Missing, invalid or expired token |
-| 403 | `FORBIDDEN` | Caller lacks `payments:read` |
+| 400 | `VALIDATION_FAILED` | Own view without `orderId`; bad `status`, `orderId`/`userId` not a UUID, unparsable `from`/`to`, `from >= to`, `page < 0`, `size` outside `1..100`, `sort` not `createdAt`/`amount` |
+| 401 | `UNAUTHORIZED` | No `X-User-Id`. (A missing, invalid, expired or revoked token is rejected by the gateway with `UNAUTHORIZED` / `TOKEN_EXPIRED` before payment-service is called) |
+| 403 | `FORBIDDEN` | From the gateway (rule `payments-read`): caller holds neither `payments:read` nor `payments:read:own`. payment-service itself never returns 403 here |
 
 ```json
 {
@@ -327,7 +193,7 @@ curl -s http://localhost:8080/api/v1/payments/4a3b2c1d-9e8f-4a7b-8c6d-5e4f3a2b1c
   "title": "Validation failed",
   "status": 400,
   "detail": "Request validation failed.",
-  "instance": "/api/v1/admin/payments",
+  "instance": "/api/payments",
   "code": "VALIDATION_FAILED",
   "correlationId": "2b7e1c4d-9f3a-4e8b-a1c2-6d5e4f3a2b10",
   "timestamp": "2026-10-14T10:25:41.007Z",
@@ -340,36 +206,150 @@ curl -s http://localhost:8080/api/v1/payments/4a3b2c1d-9e8f-4a7b-8c6d-5e4f3a2b1c
 **curl example**
 
 ```bash
-# Failed payments today, newest first
-curl -s "http://localhost:8080/api/v1/admin/payments?status=FAILED&from=2026-10-14T00:00:00Z&to=2026-10-15T00:00:00Z&sort=createdAt,desc" \
+# My payment attempts for one order
+curl -s "http://localhost:8080/api/payments?orderId=7c9e6679-7425-40de-944b-e07fc1f90ae7" \
+  -H "Authorization: Bearer $TOKEN"
+
+# payments:read: failed payments today, newest first
+curl -s "http://localhost:8080/api/payments?status=FAILED&from=2026-10-14T00:00:00Z&to=2026-10-15T00:00:00Z&sort=createdAt,desc" \
   -H "Authorization: Bearer $ADMIN_TOKEN"
 
-# All payments of one customer, largest first
-curl -s "http://localhost:8080/api/v1/admin/payments?userId=3f2b8c1e-5d4a-4e7b-9a10-6c2d8e4f1a22&sort=amount,desc&size=50" \
+# payments:read: all payments of one customer, largest first
+curl -s "http://localhost:8080/api/payments?userId=3f2b8c1e-5d4a-4e7b-9a10-6c2d8e4f1a22&sort=amount,desc&size=50" \
   -H "Authorization: Bearer $ADMIN_TOKEN"
 ```
 
 ---
 
-## 4. Charge a payment
+## 2. Get a payment
+
+| | |
+|---|---|
+| Method & path | `GET /api/payments/{paymentId}` |
+| Via gateway | `http://localhost:8080/api/payments/4a3b2c1d-9e8f-4a7b-8c6d-5e4f3a2b1c0d` |
+| Access | gateway rule `payments-read`. Scoping in `PaymentController.getById`: `payments:read` → any payment (`findById`); otherwise `findByIdAndUserId`, someone else's payment → 404 |
+| Idempotent | yes (read‑only) |
+
+**Request headers**
+
+| Header | Required | Value |
+|---|---|---|
+| `Authorization` | yes (client → gateway) | `Bearer <Firebase ID token>`. Validated by the gateway only; payment-service never reads it |
+| `X-User-Id` | set by the gateway | Token `sub`. Missing → `401 UNAUTHORIZED` from payment-service |
+| `X-User-Email`, `X-User-Name` | set by the gateway | URL-encoded UTF-8, omitted if absent. Not used here |
+| `X-User-Roles` | set by the gateway | Comma-joined roles. No role checks in payment-service |
+| `X-User-Permissions` | set by the gateway | Caller's effective permissions, comma-joined. Ignored without `X-User-Id` |
+| `X-Correlation-Id` | no | |
+
+**Path / query parameters**
+
+| Name | In | Type | Required | Default | Validation |
+|---|---|---|---|---|---|
+| `paymentId` | path | `String` | yes | — | UUID format |
+
+**Request body**: none.
+
+**Processing flow**
+1. Caller from the gateway's `X-User-*` headers (`GatewayUserFilter`). No `X-User-Id` → `401 UNAUTHORIZED`.
+2. Validate `paymentId` (UUID). Otherwise → `400 VALIDATION_FAILED`.
+3. **With `payments:read`** → `PaymentQueryService.findById(paymentId)` → `PaymentRepository.findById`. Mapped with `PaymentMapper.toResponse` (includes `userId`).
+4. **Otherwise** → `PaymentQueryService.findOwnById(userId, paymentId)` → `PaymentRepository.findByIdAndUserId(paymentId, userId)`. Mapped with `PaymentMapper.toOwnResponse` (no `userId`).
+5. Empty → `404 PAYMENT_NOT_FOUND` (same response for "does not exist" and "not yours").
+6. `RefundRepository.findByPaymentIdOrderByCreatedAtAsc(paymentId)` adds the refunds → `200`.
+
+**Success response (own view)**: `200 OK`
+
+```json
+{
+  "id": "4a3b2c1d-9e8f-4a7b-8c6d-5e4f3a2b1c0d",
+  "orderId": "7c9e6679-7425-40de-944b-e07fc1f90ae7",
+  "amount": 2647.00,
+  "currency": "INR",
+  "method": "CARD",
+  "status": "SUCCEEDED",
+  "providerReference": "MOCK-8F3K2L",
+  "cardBrand": "VISA",
+  "cardLast4": "4242",
+  "refundedAmount": 0.00,
+  "refunds": [],
+  "createdAt": "2026-10-14T10:16:02Z",
+  "updatedAt": "2026-10-14T10:16:02Z"
+}
+```
+
+With `payments:read` the same body also carries `"userId": "3f2b8c1e-5d4a-4e7b-9a10-6c2d8e4f1a22"`.
+
+A declined UPI attempt looks like this (`failureCode`/`failureReason` present, `upiIdMasked` instead of card fields):
+
+```json
+{
+  "id": "c2d3e4f5-6a7b-4c8d-9e0f-1a2b3c4d5e6f",
+  "orderId": "b1f4e7a2-3c5d-4e8f-9a0b-1c2d3e4f5a6b",
+  "amount": 1299.00,
+  "currency": "INR",
+  "method": "UPI",
+  "status": "FAILED",
+  "failureCode": "UPI_DECLINED",
+  "failureReason": "The UPI payment was declined by the payer's bank.",
+  "providerReference": "MOCK-7QH2ZD",
+  "upiIdMasked": "fa****@upi",
+  "refundedAmount": 0.00,
+  "refunds": [],
+  "createdAt": "2026-10-13T18:42:10Z",
+  "updatedAt": "2026-10-13T18:42:10Z"
+}
+```
+
+**Error responses**
+
+| Status | Code | When |
+|---|---|---|
+| 400 | `VALIDATION_FAILED` | `paymentId` is not a UUID |
+| 401 | `UNAUTHORIZED` | No `X-User-Id` (token problems are rejected by the gateway) |
+| 403 | `FORBIDDEN` | From the gateway (rule `payments-read`) only |
+| 404 | `PAYMENT_NOT_FOUND` | No such payment, or (own view) it belongs to another user |
+
+```json
+{
+  "type": "https://shopmcp.dev/errors/payment-not-found",
+  "title": "Payment not found",
+  "status": 404,
+  "detail": "Payment 5f6e7d8c-1b2a-4c3d-9e8f-7a6b5c4d3e2f was not found.",
+  "instance": "/api/payments/5f6e7d8c-1b2a-4c3d-9e8f-7a6b5c4d3e2f",
+  "code": "PAYMENT_NOT_FOUND",
+  "traceId": "4bf92f3577b34da6a3ce929d0e0e4736",
+  "correlationId": "c0a8012e-7f3a-4c1e-9a7a-2b1d5f0c9e11",
+  "timestamp": "2026-10-14T10:20:11.402Z"
+}
+```
+
+**curl example**
+
+```bash
+curl -s http://localhost:8080/api/payments/4a3b2c1d-9e8f-4a7b-8c6d-5e4f3a2b1c0d \
+  -H "Authorization: Bearer $TOKEN"
+```
+
+---
+
+## 3. Charge a payment
 
 > **Internal — not routed by gateway.** The gateway returns 404 for `/internal/**`. Called only by order-service.
 
 | | |
 |---|---|
-| Method & path | `POST /internal/v1/payments` |
-| Via gateway | — (not routed). Direct: `http://localhost:8087/internal/v1/payments` |
-| Access | 🔒 `X-Internal-Token` (checked by `InternalTokenFilter`) |
+| Method & path | `POST /internal/payments` |
+| Via gateway | — (not routed). Direct: `http://localhost:8087/internal/payments` |
+| Access | 🔒 internal, no token. Reachable only from the same machine / private network (`server.address: 127.0.0.1`) |
 | Idempotent | **yes**, by `idempotencyKey` (unique index). Same key + same fingerprint → `200` replay without calling the provider. Same key + different fingerprint → `422` |
 
 **Request headers**
 
 | Header | Required | Value |
 |---|---|---|
-| `X-Internal-Token` | yes | Shared secret (`change-me-local-only` locally) |
 | `Content-Type` | yes | `application/json` |
 | `X-Correlation-Id` | no | Propagated by order-service's WebClient filter |
-| `X-User-Id` | no | Informational (logs only). Never used for authorization |
+| `X-User-Id` | no | Sent by order-service when it acts for a gateway user. Informational (logs only). Never used for authorization |
 
 **Path / query parameters**: none.
 
@@ -404,7 +384,7 @@ UPI variant: `"method": "UPI", "cardToken": null, "upiId": "asha.rao@okicici"`.
 The field that does not match `method` is ignored (never stored, never logged, never sent to the provider).
 
 **Processing flow**
-1. `InternalTokenFilter` compares `X-Internal-Token` in constant time. Mismatch → `401 INVALID_INTERNAL_TOKEN`.
+1. No token check: the endpoint is protected by the network only (see Access).
 2. Bean Validation on `ChargePaymentRequest` → `400 VALIDATION_FAILED` with `errors[]`.
 3. `PaymentDetailsValidator`: `CARD` needs a valid `cardToken`, `UPI` a valid `upiId` → else `400 INVALID_PAYMENT_DETAILS` (the value is never echoed).
 4. `PaymentRepository.findByIdempotencyKey(key)`:
@@ -416,7 +396,7 @@ The field that does not match `method` is ignored (never stored, never logged, n
 8. `INSERT INTO payments …` (single statement, so no explicit transaction).
    - Unique index violation on `idempotency_key` (a concurrent request with the same key inserted first) → load the existing row by key and continue as in step 4 (normally `200` replay).
 9. Log (`INFO Payment succeeded` or `WARN Payment declined failureCode=…`) and increment `payments_succeeded_total` or `payments_failed_total{failureCode}`.
-10. Respond `201 Created`, `Location: /api/v1/payments/{id}`, body `PaymentDto`. **A decline is also `201`**, with `status: FAILED`.
+10. Respond `201 Created`, `Location: /api/payments/{id}`, body `PaymentDto`. **A decline is also `201`**, with `status: FAILED`.
 
 > **Why insert after the provider call?** The row stores the final outcome in one write, so there is never a "pending" payment to reconcile, and the DB is never holding a transaction open while waiting for the provider. The cost: if the service crashes after the provider charged but before the insert, there is no row, and the retry calls the provider again. That is safe only because the **same `idempotencyKey` is passed to the provider**, which returns the original charge instead of charging twice. The mock has no real money, so a second mock charge is harmless. Any real `PaymentProvider` implementation **must** send the key.
 
@@ -424,7 +404,7 @@ The field that does not match `method` is ignored (never stored, never logged, n
 
 ```http
 HTTP/1.1 201 Created
-Location: /api/v1/payments/4a3b2c1d-9e8f-4a7b-8c6d-5e4f3a2b1c0d
+Location: /api/payments/4a3b2c1d-9e8f-4a7b-8c6d-5e4f3a2b1c0d
 Content-Type: application/json
 X-Correlation-Id: 9d1e5c7a-2b4f-4c8e-a6d0-3f5b7c9e1a2d
 ```
@@ -471,7 +451,6 @@ X-Correlation-Id: 9d1e5c7a-2b4f-4c8e-a6d0-3f5b7c9e1a2d
 | 400 | `VALIDATION_FAILED` | Missing/invalid `orderId`, `userId`, `amount`, `currency`, `method` or `idempotencyKey` |
 | 400 | `MALFORMED_REQUEST` | Unreadable JSON, unknown `method` value, wrong JSON type |
 | 400 | `INVALID_PAYMENT_DETAILS` | `CARD` without a valid `cardToken`, `UPI` without a valid `upiId` |
-| 401 | `INVALID_INTERNAL_TOKEN` | Missing or wrong `X-Internal-Token` |
 | 422 | `IDEMPOTENCY_KEY_REUSED` | Key already used with a different `orderId`, `userId`, `amount` or `method` |
 | 500 | `INTERNAL_ERROR` | Unexpected failure (e.g. DB down). Nothing about the token is logged |
 
@@ -481,7 +460,7 @@ X-Correlation-Id: 9d1e5c7a-2b4f-4c8e-a6d0-3f5b7c9e1a2d
   "title": "Idempotency key reused",
   "status": 422,
   "detail": "This idempotency key was already used for a different payment request.",
-  "instance": "/internal/v1/payments",
+  "instance": "/internal/payments",
   "code": "IDEMPOTENCY_KEY_REUSED",
   "correlationId": "9d1e5c7a-2b4f-4c8e-a6d0-3f5b7c9e1a2d",
   "timestamp": "2026-10-14T10:17:30.118Z"
@@ -494,7 +473,7 @@ X-Correlation-Id: 9d1e5c7a-2b4f-4c8e-a6d0-3f5b7c9e1a2d
   "title": "Invalid payment details",
   "status": 400,
   "detail": "A valid cardToken is required for CARD payments.",
-  "instance": "/internal/v1/payments",
+  "instance": "/internal/payments",
   "code": "INVALID_PAYMENT_DETAILS",
   "correlationId": "9d1e5c7a-2b4f-4c8e-a6d0-3f5b7c9e1a2d",
   "timestamp": "2026-10-14T10:15:12.640Z"
@@ -504,11 +483,11 @@ X-Correlation-Id: 9d1e5c7a-2b4f-4c8e-a6d0-3f5b7c9e1a2d
 **curl example**
 
 ```bash
-PAY=http://localhost:8087/internal/v1/payments
+PAY=http://localhost:8087/internal/payments
 
 # Successful card charge (201)
 curl -s -i -X POST $PAY \
-  -H "X-Internal-Token: change-me-local-only" -H 'Content-Type: application/json' \
+  -H 'Content-Type: application/json' \
   -d '{"orderId":"7c9e6679-7425-40de-944b-e07fc1f90ae7","userId":"3f2b8c1e-5d4a-4e7b-9a10-6c2d8e4f1a22",
        "amount":2647.00,"currency":"INR","method":"CARD","cardToken":"tok_visa","upiId":null,
        "idempotencyKey":"pay:7c9e6679-7425-40de-944b-e07fc1f90ae7:2d9f6b3a-4c5e-4f70-8b1c-8d9e0f1a2b3c"}'
@@ -517,14 +496,14 @@ curl -s -i -X POST $PAY \
 
 # Declined card (201, status FAILED)
 curl -s -X POST $PAY \
-  -H "X-Internal-Token: change-me-local-only" -H 'Content-Type: application/json' \
+  -H 'Content-Type: application/json' \
   -d '{"orderId":"7c9e6679-7425-40de-944b-e07fc1f90ae7","userId":"3f2b8c1e-5d4a-4e7b-9a10-6c2d8e4f1a22",
        "amount":2647.00,"currency":"INR","method":"CARD","cardToken":"tok_fail",
        "idempotencyKey":"pay:7c9e6679-7425-40de-944b-e07fc1f90ae7:8c1d2e3f-4a5b-4c6d-9e7f-0a1b2c3d4e5f"}'
 
 # UPI charge (201, upi stored as as****@okicici)
 curl -s -X POST $PAY \
-  -H "X-Internal-Token: change-me-local-only" -H 'Content-Type: application/json' \
+  -H 'Content-Type: application/json' \
   -d '{"orderId":"7c9e6679-7425-40de-944b-e07fc1f90ae7","userId":"3f2b8c1e-5d4a-4e7b-9a10-6c2d8e4f1a22",
        "amount":2647.00,"currency":"INR","method":"UPI","upiId":"asha.rao@okicici",
        "idempotencyKey":"pay:7c9e6679-7425-40de-944b-e07fc1f90ae7:3e4f5a6b-7c8d-4e9f-a0b1-c2d3e4f5a6b7"}'
@@ -532,22 +511,21 @@ curl -s -X POST $PAY \
 
 ---
 
-## 5. Refund a payment
+## 4. Refund a payment
 
 > **Internal — not routed by gateway.** Called only by order-service when a `CONFIRMED` order is cancelled.
 
 | | |
 |---|---|
-| Method & path | `POST /internal/v1/payments/{paymentId}/refunds` |
-| Via gateway | — (not routed). Direct: `http://localhost:8087/internal/v1/payments/{paymentId}/refunds` |
-| Access | 🔒 `X-Internal-Token` |
+| Method & path | `POST /internal/payments/{paymentId}/refunds` |
+| Via gateway | — (not routed). Direct: `http://localhost:8087/internal/payments/{paymentId}/refunds` |
+| Access | 🔒 internal, no token (network-protected) |
 | Idempotent | **yes**, by `idempotencyKey` (unique on `refunds`). Same key for the same payment → `200` with the current payment, no new refund |
 
 **Request headers**
 
 | Header | Required | Value |
 |---|---|---|
-| `X-Internal-Token` | yes | Shared secret |
 | `Content-Type` | yes | `application/json` |
 | `X-Correlation-Id` | no | Propagated |
 | `X-User-Id` | no | Acting user (customer or admin who cancelled). Logs only |
@@ -575,7 +553,7 @@ curl -s -X POST $PAY \
 | `idempotencyKey` | string | yes | not blank, max 100 chars | `400 VALIDATION_FAILED` |
 
 **Processing flow**
-1. `InternalTokenFilter` → `401 INVALID_INTERNAL_TOKEN` on mismatch.
+1. No token check (network-protected).
 2. Bean Validation on `paymentId` and `RefundPaymentRequest` → `400 VALIDATION_FAILED`.
 3. `RefundRepository.findByIdempotencyKey(key)`:
    - **Found for this `paymentId`** → load the payment and return `200` with its current `PaymentDto` (normally `REFUNDED`). No provider call, no new row.
@@ -616,7 +594,6 @@ curl -s -X POST $PAY \
 |---|---|---|
 | 400 | `VALIDATION_FAILED` | `paymentId` not a UUID; `amount`, `reason` or `idempotencyKey` invalid |
 | 400 | `MALFORMED_REQUEST` | Unreadable JSON |
-| 401 | `INVALID_INTERNAL_TOKEN` | Missing or wrong `X-Internal-Token` |
 | 404 | `PAYMENT_NOT_FOUND` | No payment with this id |
 | 409 | `REFUND_NOT_ALLOWED` | Payment is `FAILED` or already `REFUNDED`; amount ≠ refundable amount; lost a concurrent refund with a different key |
 | 422 | `IDEMPOTENCY_KEY_REUSED` | Refund key already used for a different payment |
@@ -628,7 +605,7 @@ curl -s -X POST $PAY \
   "title": "Refund not allowed",
   "status": 409,
   "detail": "Refund amount 1000.00 must equal the refundable amount 2647.00 (full refunds only).",
-  "instance": "/internal/v1/payments/4a3b2c1d-9e8f-4a7b-8c6d-5e4f3a2b1c0d/refunds",
+  "instance": "/internal/payments/4a3b2c1d-9e8f-4a7b-8c6d-5e4f3a2b1c0d/refunds",
   "code": "REFUND_NOT_ALLOWED",
   "correlationId": "5a6b7c8d-9e0f-4a1b-8c2d-3e4f5a6b7c8d",
   "timestamp": "2026-10-14T11:02:40.512Z"
@@ -638,8 +615,8 @@ curl -s -X POST $PAY \
 **curl example**
 
 ```bash
-curl -s -X POST http://localhost:8087/internal/v1/payments/4a3b2c1d-9e8f-4a7b-8c6d-5e4f3a2b1c0d/refunds \
-  -H "X-Internal-Token: change-me-local-only" -H 'Content-Type: application/json' \
+curl -s -X POST http://localhost:8087/internal/payments/4a3b2c1d-9e8f-4a7b-8c6d-5e4f3a2b1c0d/refunds \
+  -H 'Content-Type: application/json' \
   -d '{"amount":2647.00,"reason":"Order cancelled by customer (USER_REQUESTED)",
        "idempotencyKey":"refund:7c9e6679-7425-40de-944b-e07fc1f90ae7"}'
 

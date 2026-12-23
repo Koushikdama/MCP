@@ -75,43 +75,43 @@ Error: `isError: true`, one `text` item holding a `ToolError`:
 
 | # | Tool | Requires | Kind | Gateway endpoint(s) |
 |---|---|---|---|---|
-| 1 | `search_products` | USER | read | `GET /api/v1/products` |
-| 2 | `get_product_details` | USER | read | `GET /api/v1/products/{productId}` |
-| 3 | `list_categories` | USER | read | `GET /api/v1/categories` |
-| 4 | `get_my_profile` | USER | read | `GET /api/v1/users/me` |
-| 5 | `list_my_addresses` | USER | read | `GET /api/v1/users/me/addresses` |
-| 6 | `view_cart` | USER | read | `GET /api/v1/cart` |
-| 7 | `add_to_cart` | USER | write | `POST /api/v1/cart/items` |
-| 8 | `update_cart_item` | USER | write | `PATCH /api/v1/cart/items/{productId}` |
-| 9 | `remove_from_cart` | USER | write | `DELETE /api/v1/cart/items/{productId}` |
-| 10 | `clear_cart` | USER | **destructive** | `DELETE /api/v1/cart` (preview: `GET /api/v1/cart`) |
-| 11 | `checkout` | USER | **destructive** | `POST /api/v1/orders/checkout` (preview: `GET /api/v1/cart`, `GET /api/v1/users/me/addresses`) |
-| 12 | `pay_order` | USER | **destructive** | `POST /api/v1/orders/{orderId}/pay` (preview: `GET /api/v1/orders/{orderId}`) |
-| 13 | `list_my_orders` | USER | read | `GET /api/v1/orders` |
-| 14 | `get_order_details` | USER | read | `GET /api/v1/orders/{orderId}`, `GET /api/v1/payments?orderId=` |
-| 15 | `cancel_order` | USER | **destructive** | `POST /api/v1/orders/{orderId}/cancel` (preview: `GET /api/v1/orders/{orderId}`) |
-| 16 | `list_my_notifications` | USER | read | `GET /api/v1/notifications`, `GET /api/v1/notifications/unread-count` |
-| 17 | `get_my_vendor_status` | USER | read | `GET /api/v1/vendors/me` |
-| 18 | `apply_as_vendor` | USER | **destructive** | `POST /api/v1/vendors/apply` |
-| 19 | `vendor_list_my_products` | VENDOR | read | `GET /api/v1/vendor/products` |
-| 20 | `vendor_get_inventory` | VENDOR | read | `GET /api/v1/vendor/inventory` |
-| 21 | `vendor_restock_product` | VENDOR | **destructive** | `POST /api/v1/vendor/inventory/{productId}/restock` (preview: `GET /api/v1/vendor/inventory/{productId}`) |
-| 22 | `vendor_list_my_orders` | VENDOR | read | `GET /api/v1/vendor/orders` |
-| 23 | `vendor_ship_order_item` | VENDOR | **destructive** | `POST /api/v1/vendor/orders/{orderId}/items/{itemId}/ship` (preview: `GET /api/v1/vendor/orders/{orderId}`) |
-| 24 | `admin_list_users` | 🔑 `users:read` | read | `GET /api/v1/admin/users` |
-| 25 | `admin_get_user` | 🔑 `users:read` | read | `GET /api/v1/admin/users/{userId}` |
-| 26 | `admin_set_user_status` | 🔑 `users:manage` | **destructive** | `PATCH /api/v1/admin/users/{userId}/status` (preview: `GET /api/v1/admin/users/{userId}`) |
-| 27 | `admin_list_vendor_applications` | 🔑 `vendors:read` | read | `GET /api/v1/admin/vendors?status=` |
-| 28 | `admin_approve_vendor` | 🔑 `vendors:manage` | **destructive** | `POST /api/v1/admin/vendors/{vendorId}/approve` (preview: `GET /api/v1/admin/vendors/{vendorId}`) |
-| 29 | `admin_reject_vendor` | 🔑 `vendors:manage` | **destructive** | `POST /api/v1/admin/vendors/{vendorId}/reject` (preview: same) |
-| 30 | `admin_list_orders` | 🔑 `orders:read` | read | `GET /api/v1/admin/orders` |
-| 31 | `admin_mark_order_delivered` | 🔑 `orders:manage` | **destructive** | `POST /api/v1/admin/orders/{orderId}/deliver` (preview: `GET /api/v1/admin/orders/{orderId}`) |
-| 32 | `admin_low_stock_report` | 🔑 `inventory:read` | read | `GET /api/v1/admin/inventory?lowStockOnly=true` |
-| 33 | `admin_list_roles` | 👑 ADMIN | read | `GET /api/v1/admin/roles?type=&search=` |
-| 34 | `admin_list_permissions` | 👑 ADMIN | read | `GET /api/v1/admin/permissions` |
-| 35 | `admin_create_role` | 👑 ADMIN | **destructive** | `POST /api/v1/admin/roles` (preview: `GET /api/v1/admin/roles?search=`) |
-| 36 | `admin_update_role_permissions` | 👑 ADMIN | **destructive** | `PUT /api/v1/admin/roles/{roleId}` (preview: `GET /api/v1/admin/roles/{roleId}`, `GET /api/v1/admin/roles/{roleId}/users?size=1`) |
-| 37 | `admin_assign_role` | 👑 ADMIN | **destructive** | `PATCH /api/v1/admin/users/{userId}/roles` (preview: `GET /api/v1/admin/users/{userId}`) |
+| 1 | `search_products` | USER | read | `GET /api/products` |
+| 2 | `get_product_details` | USER | read | `GET /api/products/{productId}` |
+| 3 | `list_categories` | USER | read | `GET /api/categories` |
+| 4 | `get_my_profile` | USER | read | `GET /api/users/me` |
+| 5 | `list_my_addresses` | USER | read | `GET /api/users/me/addresses` |
+| 6 | `view_cart` | USER | read | `GET /api/cart` |
+| 7 | `add_to_cart` | USER | write | `POST /api/cart/items` |
+| 8 | `update_cart_item` | USER | write | `PATCH /api/cart/items/{productId}` |
+| 9 | `remove_from_cart` | USER | write | `DELETE /api/cart/items/{productId}` |
+| 10 | `clear_cart` | USER | **destructive** | `DELETE /api/cart` (preview: `GET /api/cart`) |
+| 11 | `checkout` | USER | **destructive** | `POST /api/orders/checkout` (preview: `GET /api/cart`, `GET /api/users/me/addresses`) |
+| 12 | `pay_order` | USER | **destructive** | `POST /api/orders/{orderId}/pay` (preview: `GET /api/orders/{orderId}`) |
+| 13 | `list_my_orders` | USER | read | `GET /api/orders` |
+| 14 | `get_order_details` | USER | read | `GET /api/orders/{orderId}`, `GET /api/payments?orderId=` |
+| 15 | `cancel_order` | USER | **destructive** | `POST /api/orders/{orderId}/cancel` (preview: `GET /api/orders/{orderId}`) |
+| 16 | `list_my_notifications` | USER | read | `GET /api/notifications`, `GET /api/notifications/unread-count` |
+| 17 | `get_my_vendor_status` | USER | read | `GET /api/vendors/me` |
+| 18 | `apply_as_vendor` | USER | **destructive** | `POST /api/vendors/apply` |
+| 19 | `vendor_list_my_products` | VENDOR | read | `GET /api/vendor/products` |
+| 20 | `vendor_get_inventory` | VENDOR | read | `GET /api/vendor/inventory` |
+| 21 | `vendor_restock_product` | VENDOR | **destructive** | `POST /api/vendor/inventory/{productId}/restock` (preview: `GET /api/vendor/inventory/{productId}`) |
+| 22 | `vendor_list_my_orders` | VENDOR | read | `GET /api/vendor/orders` |
+| 23 | `vendor_ship_order_item` | VENDOR | **destructive** | `POST /api/vendor/orders/{orderId}/items/{itemId}/ship` (preview: `GET /api/vendor/orders/{orderId}`) |
+| 24 | `admin_list_users` | 🔑 `users:read` | read | `GET /api/admin/users` |
+| 25 | `admin_get_user` | 🔑 `users:read` | read | `GET /api/admin/users/{userId}` |
+| 26 | `admin_set_user_status` | 🔑 `users:manage` | **destructive** | `PATCH /api/admin/users/{userId}/status` (preview: `GET /api/admin/users/{userId}`) |
+| 27 | `admin_list_vendor_applications` | 🔑 `vendors:read` | read | `GET /api/admin/vendors?status=` |
+| 28 | `admin_approve_vendor` | 🔑 `vendors:manage` | **destructive** | `POST /api/admin/vendors/{vendorId}/approve` (preview: `GET /api/admin/vendors/{vendorId}`) |
+| 29 | `admin_reject_vendor` | 🔑 `vendors:manage` | **destructive** | `POST /api/admin/vendors/{vendorId}/reject` (preview: same) |
+| 30 | `admin_list_orders` | 🔑 `orders:read` | read | `GET /api/admin/orders` |
+| 31 | `admin_mark_order_delivered` | 🔑 `orders:manage` | **destructive** | `POST /api/admin/orders/{orderId}/deliver` (preview: `GET /api/admin/orders/{orderId}`) |
+| 32 | `admin_low_stock_report` | 🔑 `inventory:read` | read | `GET /api/admin/inventory?lowStockOnly=true` |
+| 33 | `admin_list_roles` | 👑 ADMIN | read | `GET /api/admin/roles?type=&search=` |
+| 34 | `admin_list_permissions` | 👑 ADMIN | read | `GET /api/admin/permissions` |
+| 35 | `admin_create_role` | 👑 ADMIN | **destructive** | `POST /api/admin/roles` (preview: `GET /api/admin/roles?search=`) |
+| 36 | `admin_update_role_permissions` | 👑 ADMIN | **destructive** | `PUT /api/admin/roles/{roleId}` (preview: `GET /api/admin/roles/{roleId}`, `GET /api/admin/roles/{roleId}/users?size=1`) |
+| 37 | `admin_assign_role` | 👑 ADMIN | **destructive** | `PATCH /api/admin/users/{userId}/roles` (preview: `GET /api/admin/users/{userId}`) |
 
 > Query parameter names on gateway calls (`q`, `categoryId`, `minPrice`, `lowStockOnly`, `fulfilmentStatus`, …) follow the owning service's `03-api-endpoints.md`. If a service doc names a parameter differently, **the service doc wins**; change only the `GatewayClient` call, never the tool schema.
 
@@ -162,7 +162,7 @@ public final class ToolAccessRules {
 
 ### 2.2 Why there is no `admin_delete_role` tool
 
-Deleting a role is the one role operation that is **irreversible** (the permission set is gone. Only the audit row remains), it requires revoking the role from every holder first (`409 ROLE_IN_USE`), and it is rare. In a chat, a misheard or hallucinated role name would turn a one‑word "yes" into a lost role definition. Keeping deletion in the REST API / admin UI (`DELETE /api/v1/admin/roles/{roleId}`, after reviewing `GET /api/v1/admin/roles/{roleId}/users`) removes that risk at no real cost. Everything reversible is available in chat: create, edit permissions, grant and revoke. If an admin asks the assistant to delete a role, it explains that deletion is done in the admin console and can offer to revoke the role from users or reduce its permissions instead.
+Deleting a role is the one role operation that is **irreversible** (the permission set is gone. Only the audit row remains), it requires revoking the role from every holder first (`409 ROLE_IN_USE`), and it is rare. In a chat, a misheard or hallucinated role name would turn a one‑word "yes" into a lost role definition. Keeping deletion in the REST API / admin UI (`DELETE /api/admin/roles/{roleId}`, after reviewing `GET /api/admin/roles/{roleId}/users`) removes that risk at no real cost. Everything reversible is available in chat: create, edit permissions, grant and revoke. If an admin asks the assistant to delete a role, it explains that deletion is done in the admin console and can offer to revoke the role from users or reduce its permissions instead.
 
 ## 3. Idempotency keys (`checkout`, `pay_order`)
 
@@ -237,7 +237,7 @@ An identical call within the same 5‑minute bucket is deduplicated. A call acro
 
 | Requires | Hints | Gateway |
 |---|---|---|
-| USER | readOnly, idempotent | `GET /api/v1/products?q=&categoryId=&minPrice=&maxPrice=&sort=&page=&size=` |
+| USER | readOnly, idempotent | `GET /api/products?q=&categoryId=&minPrice=&maxPrice=&sort=&page=&size=` |
 
 **Description (for the LLM):** "Search the ShopMCP catalog. Use for any question about what products exist, their prices or availability. Prices are in INR. Returns at most 10 products with productId, which you need for get_product_details or add_to_cart. Never state a price or stock level that did not come from a tool result."
 
@@ -271,7 +271,7 @@ Errors: `VALIDATION_FAILED`, `CATEGORY_NOT_FOUND`, `DOWNSTREAM_*`, `TOKEN_EXPIRE
 
 | Requires | Hints | Gateway |
 |---|---|---|
-| USER | readOnly, idempotent | `GET /api/v1/products/{productId}` |
+| USER | readOnly, idempotent | `GET /api/products/{productId}` |
 
 **Description:** "Get full details of one product: description, price, stock status, store and image. Use when the user asks about a specific product from search results."
 
@@ -287,7 +287,7 @@ Errors: `PRODUCT_NOT_FOUND`, `VALIDATION_FAILED`, `DOWNSTREAM_*`.
 
 | Requires | Hints | Gateway |
 |---|---|---|
-| USER | readOnly, idempotent | `GET /api/v1/categories` |
+| USER | readOnly, idempotent | `GET /api/categories` |
 
 **Description:** "List product categories (two levels). Use to map words like 'audio' or 'kitchen' to a categoryId for search_products."
 
@@ -303,7 +303,7 @@ Children are listed in full (category trees are small). Top‑level list capped 
 
 | Requires | Hints | Gateway |
 |---|---|---|
-| USER | readOnly, idempotent | `GET /api/v1/users/me` |
+| USER | readOnly, idempotent | `GET /api/users/me` |
 
 **Description:** "Get the signed‑in user's own profile (name, email, roles). Use when the user asks about their account."
 
@@ -319,7 +319,7 @@ The phone number is **masked** by the formatter (logging rules apply to LLM cont
 
 | Requires | Hints | Gateway |
 |---|---|---|
-| USER | readOnly, idempotent | `GET /api/v1/users/me/addresses` |
+| USER | readOnly, idempotent | `GET /api/users/me/addresses` |
 
 **Description:** "List the user's saved shipping addresses (max 5). Call before checkout to get the addressId. If there are several, ask the user which one."
 
@@ -335,7 +335,7 @@ The phone number is **masked** by the formatter (logging rules apply to LLM cont
 
 | Requires | Hints | Gateway |
 |---|---|---|
-| USER | readOnly, idempotent | `GET /api/v1/cart` |
+| USER | readOnly, idempotent | `GET /api/cart` |
 
 **Description:** "Show the user's cart with live prices, quantities, line totals and the cart total."
 
@@ -354,7 +354,7 @@ If the cart has > 10 lines, the first 10 are shown, `hasMore: true`, and `total`
 
 | Requires | Hints | Gateway |
 |---|---|---|
-| USER | write, **not** idempotent (adding again increments) | `POST /api/v1/cart/items` body `{productId, quantity}` |
+| USER | write, **not** idempotent (adding again increments) | `POST /api/cart/items` body `{productId, quantity}` |
 
 **Description:** "Add a product to the user's cart. If it is already in the cart the quantity is increased. Max 10 per product. Use the productId from search results. No confirmation needed."
 
@@ -373,7 +373,7 @@ Errors: `PRODUCT_NOT_FOUND`, `PRODUCT_NOT_PURCHASABLE`, `MAX_QUANTITY_EXCEEDED`,
 
 | Requires | Hints | Gateway |
 |---|---|---|
-| USER | write, idempotent (absolute quantity) | `PATCH /api/v1/cart/items/{productId}` body `{quantity}` |
+| USER | write, idempotent (absolute quantity) | `PATCH /api/cart/items/{productId}` body `{quantity}` |
 
 **Description:** "Set the quantity of a product already in the cart (absolute value 1–10). To remove it use remove_from_cart."
 
@@ -389,7 +389,7 @@ Output: same shape as `add_to_cart` with `"updated"` instead of `"added"`. Error
 
 | Requires | Hints | Gateway |
 |---|---|---|
-| USER | write, idempotent, not destructive (single line, easy to re‑add) | `DELETE /api/v1/cart/items/{productId}` |
+| USER | write, idempotent, not destructive (single line, easy to re‑add) | `DELETE /api/cart/items/{productId}` |
 
 **Description:** "Remove one product from the cart."
 
@@ -399,13 +399,13 @@ Output: same shape as `add_to_cart` with `"updated"` instead of `"added"`. Error
 ```json
 {"removed":"9b2f6c1e-3a47-4d2b-8f0e-1c5a7d9e2b31","cart":{"itemCount":1,"total":1348.00,"currency":"INR"}}
 ```
-The cart summary comes from a follow‑up `GET /api/v1/cart` (the DELETE returns 204). Errors: `CART_ITEM_NOT_FOUND`.
+The cart summary comes from a follow‑up `GET /api/cart` (the DELETE returns 204). Errors: `CART_ITEM_NOT_FOUND`.
 
 ### 5.10 `clear_cart` (destructive)
 
 | Requires | Hints | Gateway |
 |---|---|---|
-| USER | destructive, idempotent | preview `GET /api/v1/cart` → execute `DELETE /api/v1/cart` |
+| USER | destructive, idempotent | preview `GET /api/cart` → execute `DELETE /api/cart` |
 
 **Description:** "Remove ALL items from the user's cart. Destructive: first describe what will be removed and ask the user to confirm. Call with confirm=true only after the user says yes."
 
@@ -422,7 +422,7 @@ With confirm: `{"cleared":true,"removedItems":2}`.
 
 | Requires | Hints | Gateway |
 |---|---|---|
-| USER | destructive, idempotent (derived `Idempotency-Key`) | preview `GET /api/v1/cart` + `GET /api/v1/users/me/addresses` → execute `POST /api/v1/orders/checkout` body `{addressId, note}` + `Idempotency-Key` |
+| USER | destructive, idempotent (derived `Idempotency-Key`) | preview `GET /api/cart` + `GET /api/users/me/addresses` → execute `POST /api/orders/checkout` body `{addressId, note}` + `Idempotency-Key` |
 
 **Description:** "Place an order for everything in the cart, shipped to one of the user's saved addresses. Stock is reserved for 15 minutes and the order is PENDING_PAYMENT until pay_order succeeds. Destructive: first call without confirm (or summarise yourself), tell the user the items, total and address, ask yes/no, and only then call with confirm=true."
 
@@ -449,7 +449,7 @@ Errors: `CART_EMPTY`, `ADDRESS_NOT_FOUND`, `INSUFFICIENT_STOCK` (+ `unavailableI
 
 | Requires | Hints | Gateway |
 |---|---|---|
-| USER | destructive, idempotent (derived key incl. `orderId`) | preview `GET /api/v1/orders/{orderId}` → execute `POST /api/v1/orders/{orderId}/pay` body `{method, cardToken?, upiId?}` + `Idempotency-Key` |
+| USER | destructive, idempotent (derived key incl. `orderId`) | preview `GET /api/orders/{orderId}` → execute `POST /api/orders/{orderId}/pay` body `{method, cardToken?, upiId?}` + `Idempotency-Key` |
 
 **Description:** "Pay for a PENDING_PAYMENT or PAYMENT_FAILED order with CARD (needs cardToken) or UPI (needs upiId like name@bank). Destructive: tell the user the order number and amount, ask yes/no, then call with confirm=true. If the payment is declined, ask for another method in a new message."
 
@@ -476,7 +476,7 @@ Security: `cardToken` and `upiId` are never logged by mcp-server. mcp-chat-clien
 
 | Requires | Hints | Gateway |
 |---|---|---|
-| USER | readOnly, idempotent | `GET /api/v1/orders?status=&page=&size=10&sort=createdAt,desc` |
+| USER | readOnly, idempotent | `GET /api/orders?status=&page=&size=10&sort=createdAt,desc` |
 
 **Description:** "List the user's own orders, newest first, optionally filtered by status."
 
@@ -494,7 +494,7 @@ Security: `cardToken` and `upiId` are never logged by mcp-server. mcp-chat-clien
 
 | Requires | Hints | Gateway |
 |---|---|---|
-| USER | readOnly, idempotent | `GET /api/v1/orders/{orderId}` + `GET /api/v1/payments?orderId=` (parallel `Mono.zip`. A payments failure degrades to `payments` omitted) |
+| USER | readOnly, idempotent | `GET /api/orders/{orderId}` + `GET /api/payments?orderId=` (parallel `Mono.zip`. A payments failure degrades to `payments` omitted) |
 
 **Description:** "Get one of the user's orders: items with fulfilment status and tracking, totals, shipping city, payment attempts."
 
@@ -514,7 +514,7 @@ Security: `cardToken` and `upiId` are never logged by mcp-server. mcp-chat-clien
 
 | Requires | Hints | Gateway |
 |---|---|---|
-| USER | destructive, idempotent (second cancel → `INVALID_ORDER_STATE`) | preview `GET /api/v1/orders/{orderId}` → execute `POST /api/v1/orders/{orderId}/cancel` body `{reason}` |
+| USER | destructive, idempotent (second cancel → `INVALID_ORDER_STATE`) | preview `GET /api/orders/{orderId}` → execute `POST /api/orders/{orderId}/cancel` body `{reason}` |
 
 **Description:** "Cancel one of the user's orders if it hasn't shipped. Paid orders are refunded. Destructive: state the order number, amount and refund, ask yes/no, then call with confirm=true."
 
@@ -533,7 +533,7 @@ Errors: `INVALID_ORDER_STATE` (shipped/delivered/cancelled), `ORDER_NOT_FOUND`.
 
 | Requires | Hints | Gateway |
 |---|---|---|
-| USER | readOnly, idempotent | `GET /api/v1/notifications?unreadOnly=&page=0&size=10` + `GET /api/v1/notifications/unread-count` |
+| USER | readOnly, idempotent | `GET /api/notifications?unreadOnly=&page=0&size=10` + `GET /api/notifications/unread-count` |
 
 **Description:** "List the user's in‑app notifications (newest first) and the unread count. Read‑only: it does not mark anything as read."
 
@@ -548,7 +548,7 @@ Errors: `INVALID_ORDER_STATE` (shipped/delivered/cancelled), `ORDER_NOT_FOUND`.
 
 | Requires | Hints | Gateway |
 |---|---|---|
-| USER | readOnly, idempotent | `GET /api/v1/vendors/me` |
+| USER | readOnly, idempotent | `GET /api/vendors/me` |
 
 **Description:** "Check whether the user has a vendor application or store and its status (PENDING, APPROVED, REJECTED, SUSPENDED)."
 
@@ -564,7 +564,7 @@ Errors: `INVALID_ORDER_STATE` (shipped/delivered/cancelled), `ORDER_NOT_FOUND`.
 
 | Requires | Hints | Gateway |
 |---|---|---|
-| USER | destructive (creates an application; one per user), not idempotent | `POST /api/v1/vendors/apply` |
+| USER | destructive (creates an application; one per user), not idempotent | `POST /api/vendors/apply` |
 
 **Description:** "Submit an application to become a vendor. Collect every required field from the user first, read the details back, ask yes/no, then call with confirm=true. An admin must approve it."
 
@@ -595,7 +595,7 @@ All require `VENDOR`. The gateway additionally rejects non‑`APPROVED` vendors 
 
 | Requires | Hints | Gateway |
 |---|---|---|
-| VENDOR | readOnly, idempotent | `GET /api/v1/vendor/products?status=&q=&page=&size=10` |
+| VENDOR | readOnly, idempotent | `GET /api/vendor/products?status=&q=&page=&size=10` |
 
 **Description:** "List the vendor's own products (any status) with price and SKU."
 
@@ -614,7 +614,7 @@ All require `VENDOR`. The gateway additionally rejects non‑`APPROVED` vendors 
 
 | Requires | Hints | Gateway |
 |---|---|---|
-| VENDOR | readOnly, idempotent | `GET /api/v1/vendor/inventory?lowStockOnly=&page=&size=10` |
+| VENDOR | readOnly, idempotent | `GET /api/vendor/inventory?lowStockOnly=&page=&size=10` |
 
 **Description:** "Show stock levels of the vendor's products. Set lowStockOnly=true for products at or below their low‑stock threshold. Use for 'what is low on stock?'."
 
@@ -629,13 +629,13 @@ All require `VENDOR`. The gateway additionally rejects non‑`APPROVED` vendors 
  {"productId":"9b2f…2b31","name":"Boat Airdopes 141","available":3,"reserved":2,"lowStockThreshold":5,"lowStock":true},
  {"productId":"2c4e…","name":"Boat Rockerz 255","available":0,"reserved":0,"lowStockThreshold":5,"lowStock":true}]}
 ```
-Names come from the inventory response if it includes them. Otherwise one `GET /api/v1/vendor/products` page is joined in memory (⚠️ align with 07-inventory-service response shape).
+Names come from the inventory response if it includes them. Otherwise one `GET /api/vendor/products` page is joined in memory (⚠️ align with 07-inventory-service response shape).
 
 ### 6.3 `vendor_restock_product` (destructive)
 
 | Requires | Hints | Gateway |
 |---|---|---|
-| VENDOR | destructive (stock change, audit log), **not** idempotent | preview `GET /api/v1/vendor/inventory/{productId}` → `POST /api/v1/vendor/inventory/{productId}/restock` body `{quantity, note}` |
+| VENDOR | destructive (stock change, audit log), **not** idempotent | preview `GET /api/vendor/inventory/{productId}` → `POST /api/vendor/inventory/{productId}/restock` body `{quantity, note}` |
 
 **Description:** "Add stock to one of the vendor's products. State the product, current stock and new stock, ask yes/no, then call with confirm=true."
 
@@ -654,7 +654,7 @@ Success: `{"productId":"9b2f…","available":53,"reserved":2,"lowStock":false}`.
 
 | Requires | Hints | Gateway |
 |---|---|---|
-| VENDOR | readOnly, idempotent | `GET /api/v1/vendor/orders?fulfilmentStatus=&page=&size=10` |
+| VENDOR | readOnly, idempotent | `GET /api/vendor/orders?fulfilmentStatus=&page=&size=10` |
 
 **Description:** "List orders that contain the vendor's items (only the vendor's own items are shown). Filter by fulfilmentStatus=PENDING to see what needs shipping."
 
@@ -673,7 +673,7 @@ Success: `{"productId":"9b2f…","available":53,"reserved":2,"lowStock":false}`.
 
 | Requires | Hints | Gateway |
 |---|---|---|
-| VENDOR | destructive (customer notified, irreversible), idempotent per item (second call → `INVALID_ORDER_STATE`) | preview `GET /api/v1/vendor/orders/{orderId}` → `POST /api/v1/vendor/orders/{orderId}/items/{itemId}/ship` body `{carrier, trackingNumber}` |
+| VENDOR | destructive (customer notified, irreversible), idempotent per item (second call → `INVALID_ORDER_STATE`) | preview `GET /api/vendor/orders/{orderId}` → `POST /api/vendor/orders/{orderId}/items/{itemId}/ship` body `{carrier, trackingNumber}` |
 
 **Description:** "Mark one of the vendor's order items as shipped with carrier and tracking number. The customer is notified. Read back the item, carrier and tracking number, ask yes/no, then call with confirm=true."
 
@@ -700,7 +700,7 @@ Admin outputs may contain other users' ids and emails, because that is the point
 
 | Requires | Hints | Gateway |
 |---|---|---|
-| 🔑 `users:read` | readOnly, idempotent | `GET /api/v1/admin/users?search=&role=&status=&page=&size=10` |
+| 🔑 `users:read` | readOnly, idempotent | `GET /api/admin/users?search=&role=&status=&page=&size=10` |
 
 **Description:** "Needs the users:read permission. List or search platform users by name/email, role and status. To find one person (e.g. before admin_assign_role), search by their email to get the userId."
 
@@ -722,7 +722,7 @@ Admin outputs may contain other users' ids and emails, because that is the point
 
 | Requires | Hints | Gateway |
 |---|---|---|
-| 🔑 `users:read` | readOnly, idempotent | `GET /api/v1/admin/users/{userId}` |
+| 🔑 `users:read` | readOnly, idempotent | `GET /api/admin/users/{userId}` |
 
 **Description:** "Needs the users:read permission. Get one user's details (roles, status, created, last login)."
 
@@ -738,7 +738,7 @@ Admin outputs may contain other users' ids and emails, because that is the point
 
 | Requires | Hints | Gateway |
 |---|---|---|
-| 🔑 `users:manage` | destructive, idempotent | preview `GET /api/v1/admin/users/{userId}` → `PATCH /api/v1/admin/users/{userId}/status` body `{status, reason}` |
+| 🔑 `users:manage` | destructive, idempotent | preview `GET /api/admin/users/{userId}` → `PATCH /api/admin/users/{userId}/status` body `{status, reason}` |
 
 **Description:** "Needs the users:manage permission. Enable (ACTIVE) or disable (DISABLED) a user account. A reason is required. Name the user and the change, ask yes/no, then call with confirm=true."
 
@@ -756,7 +756,7 @@ Preview: `{"action":"admin_set_user_status","user":"Rahul Verma <rahul.v@example
 
 | Requires | Hints | Gateway |
 |---|---|---|
-| 🔑 `vendors:read` | readOnly, idempotent | `GET /api/v1/admin/vendors?status=PENDING&page=&size=10` |
+| 🔑 `vendors:read` | readOnly, idempotent | `GET /api/admin/vendors?status=PENDING&page=&size=10` |
 
 **Description:** "Needs the vendors:read permission. List vendor applications/stores by status (default PENDING, i.e. waiting for review)."
 
@@ -774,7 +774,7 @@ Preview: `{"action":"admin_set_user_status","user":"Rahul Verma <rahul.v@example
 
 | Requires | Hints | Gateway |
 |---|---|---|
-| 🔑 `vendors:manage` | destructive (grants VENDOR role), not idempotent (second → `INVALID_VENDOR_STATE`) | preview `GET /api/v1/admin/vendors/{vendorId}` → `POST /api/v1/admin/vendors/{vendorId}/approve` |
+| 🔑 `vendors:manage` | destructive (grants VENDOR role), not idempotent (second → `INVALID_VENDOR_STATE`) | preview `GET /api/admin/vendors/{vendorId}` → `POST /api/admin/vendors/{vendorId}/approve` |
 
 **Description:** "Needs the vendors:manage permission. Approve a PENDING vendor application. The user gets the VENDOR role at their next sign‑in/refresh. Name the store, ask yes/no, then call with confirm=true."
 
@@ -790,7 +790,7 @@ Success: `{"vendorId":"5e6f…","storeName":"Asha Handlooms","status":"APPROVED"
 
 | Requires | Hints | Gateway |
 |---|---|---|
-| 🔑 `vendors:manage` | destructive | preview as 7.5 → `POST /api/v1/admin/vendors/{vendorId}/reject` body `{reason}` |
+| 🔑 `vendors:manage` | destructive | preview as 7.5 → `POST /api/admin/vendors/{vendorId}/reject` body `{reason}` |
 
 **Description:** "Needs the vendors:manage permission. Reject a PENDING vendor application with a reason the applicant will see. Ask yes/no first, then call with confirm=true."
 
@@ -807,7 +807,7 @@ Success: `{"vendorId":"5e6f…","storeName":"Asha Handlooms","status":"REJECTED"
 
 | Requires | Hints | Gateway |
 |---|---|---|
-| 🔑 `orders:read` | readOnly, idempotent | `GET /api/v1/admin/orders?status=&from=&to=&page=&size=10&sort=createdAt,desc` |
+| 🔑 `orders:read` | readOnly, idempotent | `GET /api/admin/orders?status=&from=&to=&page=&size=10&sort=createdAt,desc` |
 
 **Description:** "Needs the orders:read permission. List all orders, optionally by status and date range (dates are YYYY-MM-DD in IST, converted to UTC)."
 
@@ -828,7 +828,7 @@ Rules: `from ≤ to`, range ≤ 366 days. `from` → `fromT00:00+05:30` as UTC i
 
 | Requires | Hints | Gateway |
 |---|---|---|
-| 🔑 `orders:manage` | destructive, idempotent (second → `INVALID_ORDER_STATE`) | preview `GET /api/v1/admin/orders/{orderId}` → `POST /api/v1/admin/orders/{orderId}/deliver` |
+| 🔑 `orders:manage` | destructive, idempotent (second → `INVALID_ORDER_STATE`) | preview `GET /api/admin/orders/{orderId}` → `POST /api/admin/orders/{orderId}/deliver` |
 
 **Description:** "Needs the orders:manage permission. Mark a SHIPPED order as DELIVERED. Name the order, ask yes/no, then call with confirm=true."
 
@@ -844,7 +844,7 @@ Success: `{"orderNumber":"ORD-20261014-7KQ2M9","status":"DELIVERED"}`. Errors: `
 
 | Requires | Hints | Gateway |
 |---|---|---|
-| 🔑 `inventory:read` | readOnly, idempotent | `GET /api/v1/admin/inventory?lowStockOnly=true&size=10&sort=availableQuantity,asc` |
+| 🔑 `inventory:read` | readOnly, idempotent | `GET /api/admin/inventory?lowStockOnly=true&size=10&sort=availableQuantity,asc` |
 
 **Description:** "Needs the inventory:read permission. Platform‑wide list of products at or below their low‑stock threshold, lowest stock first."
 
@@ -859,7 +859,7 @@ Success: `{"orderNumber":"ORD-20261014-7KQ2M9","status":"DELIVERED"}`. Errors: `
 
 | Requires | Hints | Gateway |
 |---|---|---|
-| 👑 `ADMIN` | readOnly, idempotent | `GET /api/v1/admin/roles?type=&search=&page=&size=10` |
+| 👑 `ADMIN` | readOnly, idempotent | `GET /api/admin/roles?type=&search=&page=&size=10` |
 
 **Description (for the LLM):** "Administrators only. List roles: the system roles (USER, VENDOR, ADMIN) and the custom roles admins created, with their permissions. Use it to find a roleId before admin_update_role_permissions, to check whether a role name already exists, or to answer 'which roles do we have?'."
 
@@ -885,7 +885,7 @@ Errors: `VALIDATION_FAILED`, `TOOL_FORBIDDEN` (not ADMIN), `DOWNSTREAM_*`.
 
 | Requires | Hints | Gateway |
 |---|---|---|
-| 👑 `ADMIN` | readOnly, idempotent | `GET /api/v1/admin/permissions` |
+| 👑 `ADMIN` | readOnly, idempotent | `GET /api/admin/permissions` |
 
 **Description:** "Administrators only. List every permission that can be put into a custom role, with what it allows and which chat tools it unlocks. Call this before admin_create_role or admin_update_role_permissions and map the admin's words (for example 'view orders') to these exact names."
 
@@ -915,7 +915,7 @@ Errors: `TOOL_FORBIDDEN` (not ADMIN), `DOWNSTREAM_*`.
 
 | Requires | Hints | Gateway |
 |---|---|---|
-| 👑 `ADMIN` | destructive (creates an access‑granting object, audited), **not** idempotent (second call → `ROLE_ALREADY_EXISTS`) | local checks + preview `GET /api/v1/admin/roles?search={name}` → execute `POST /api/v1/admin/roles` body `{name, description, permissions}` |
+| 👑 `ADMIN` | destructive (creates an access‑granting object, audited), **not** idempotent (second call → `ROLE_ALREADY_EXISTS`) | local checks + preview `GET /api/admin/roles?search={name}` → execute `POST /api/admin/roles` body `{name, description, permissions}` |
 
 **Description:** "Administrators only. Create a custom role from catalog permissions (get the names from admin_list_permissions). The role name is permanent: UPPER_SNAKE_CASE, 3–40 characters, not USER, VENDOR, ADMIN, SYSTEM or ANONYMOUS. Creating a role gives nobody access yet; use admin_assign_role afterwards. Destructive: read back the name, description and permissions (and what they allow), ask yes/no, then call with confirm=true. People who receive the role get its permissions at their next sign-in or session refresh."
 
@@ -929,7 +929,7 @@ Errors: `TOOL_FORBIDDEN` (not ADMIN), `DOWNSTREAM_*`.
   "required": ["name", "description", "permissions"], "additionalProperties": false }
 ```
 **Local pre‑checks (before any gateway call, every call):** `name` is trimmed and upper‑cased, then must match the pattern (`VALIDATION_FAILED`) and not be reserved (`RESERVED_ROLE_NAME`). Every permission must exist in the `Permission` enum of shopmcp-common, without duplicates (`INVALID_PERMISSION`). The `enum` in the schema is generated from the same enum.
-**Preview** (only when `confirm != true`): one read `GET /api/v1/admin/roles?search={name}`. An exact name match → `ROLE_ALREADY_EXISTS` immediately (with the existing role's id in the hint), so the admin is never asked to confirm a create that would fail.
+**Preview** (only when `confirm != true`): one read `GET /api/admin/roles?search={name}`. An exact name match → `ROLE_ALREADY_EXISTS` immediately (with the existing role's id in the hint), so the admin is never asked to confirm a create that would fail.
 ```json
 {"action":"admin_create_role","name":"SUPPORT_AGENT","description":"Customer support: view users and orders","permissions":["orders:read","users:read"],"unlocksChatTools":["admin_get_user","admin_list_orders","admin_list_users"],"note":"Nobody has this role yet. Assign it with admin_assign_role."}
 ```
@@ -943,7 +943,7 @@ Errors: `VALIDATION_FAILED`, `RESERVED_ROLE_NAME`, `INVALID_PERMISSION`, `ROLE_A
 
 | Requires | Hints | Gateway |
 |---|---|---|
-| 👑 `ADMIN` | destructive (changes access of every holder, audited), idempotent (absolute set) | preview `GET /api/v1/admin/roles/{roleId}` + `GET /api/v1/admin/roles/{roleId}/users?size=1` (for the holder count) → execute `PUT /api/v1/admin/roles/{roleId}` body `{description, permissions}` |
+| 👑 `ADMIN` | destructive (changes access of every holder, audited), idempotent (absolute set) | preview `GET /api/admin/roles/{roleId}` + `GET /api/admin/roles/{roleId}/users?size=1` (for the holder count) → execute `PUT /api/admin/roles/{roleId}` body `{description, permissions}` |
 
 **Description:** "Administrators only. Replace the permission set of a custom role (and optionally its description). The list you send becomes the complete new set, so include the permissions that should stay. System roles (USER, VENDOR, ADMIN) can't be edited, and the name can't change. Destructive: tell the admin which permissions are added and removed and how many users hold the role, ask yes/no, then call with confirm=true. Holders get the change at their next sign-in or session refresh (within 15 minutes)."
 
@@ -957,7 +957,7 @@ Errors: `VALIDATION_FAILED`, `RESERVED_ROLE_NAME`, `INVALID_PERMISSION`, `ROLE_A
   "required": ["roleId", "permissions"], "additionalProperties": false }
 ```
 - Local pre‑checks: `roleId` UUID, permissions in the enum, no duplicates (`INVALID_PERMISSION`).
-- `PUT` replaces both fields. If `description` is omitted, the tool sends the **current** description (read with `GET /api/v1/admin/roles/{roleId}` right before the `PUT`, also when `confirm=true`).
+- `PUT` replaces both fields. If `description` is omitted, the tool sends the **current** description (read with `GET /api/admin/roles/{roleId}` right before the `PUT`, also when `confirm=true`).
 - The preview step returns `SYSTEM_ROLE_IMMUTABLE` immediately for a system role and `ROLE_NOT_FOUND` for an unknown id.
 
 Preview:
@@ -971,7 +971,7 @@ Errors: `ROLE_NOT_FOUND`, `SYSTEM_ROLE_IMMUTABLE`, `INVALID_PERMISSION`, `VALIDA
 
 | Requires | Hints | Gateway |
 |---|---|---|
-| 👑 `ADMIN` | destructive (grants or removes access, audited), idempotent (R10: granting a held role / revoking a missing one is a no‑op) | local checks + preview `GET /api/v1/admin/users/{userId}` → execute `PATCH /api/v1/admin/users/{userId}/roles` body `{role, action}` |
+| 👑 `ADMIN` | destructive (grants or removes access, audited), idempotent (R10: granting a held role / revoking a missing one is a no‑op) | local checks + preview `GET /api/admin/users/{userId}` → execute `PATCH /api/admin/users/{userId}/roles` body `{role, action}` |
 
 **Description:** "Administrators only. Grant (GRANT) or remove (REVOKE) the ADMIN role or a custom role for one user. Find the userId with admin_list_users (search by email) and check the role name with admin_list_roles. USER and VENDOR can't be changed here. Destructive: name the user, the role and what it allows, ask yes/no, then call with confirm=true. Granting ADMIN gives full control including role management, so say that explicitly. The change applies at that user's next sign-in or session refresh (within 15 minutes); tell the admin this. To cut someone's access immediately, disable the account instead (admin_set_user_status)."
 
@@ -1044,7 +1044,7 @@ public class OrderTools {
                 .then(guard.requireUuid("addressId", addressId))          // -> VALIDATION_FAILED
                 .then(guard.requireConfirmation(ToolPolicy.CHECKOUT, confirm,
                         () -> previewCheckout(ctx, addressId)))           // -> CONFIRMATION_REQUIRED + preview
-                .then(Mono.defer(() -> gateway.post("/api/v1/orders/checkout",
+                .then(Mono.defer(() -> gateway.post("/api/orders/checkout",
                         new CheckoutBody(addressId, note), OrderDto.class, ctx,
                         keys.forTool(ctx, "checkout", null))))
                 .map(fmt::checkoutResult))

@@ -58,7 +58,7 @@ sequenceDiagram
     T->>T: RequestContextExtractor decodes JWT, userId + roles [USER] + permissions []
     T->>TG: check(SEARCH_PRODUCTS, ctx) and validate args
     TG-->>T: ok (requires USER, size within 1..10)
-    T->>GC: get /api/v1/products?q=...&maxPrice=2000&sort=price,asc&size=5
+    T->>GC: get /api/products?q=...&maxPrice=2000&sort=price,asc&size=5
     GC->>GW: GET with same Bearer JWT + X-Correlation-Id (timeout 5 s, retry 2 on connect/503)
     GW-->>GC: 200 PageResponse of ProductResponse
     GC-->>T: PageDto of ProductDto
@@ -81,7 +81,7 @@ sequenceDiagram
     H->>T: tools/call add_to_cart productId=9b2f..., quantity=1
     T->>TG: check(ADD_TO_CART), requireUuid, requireRange(quantity, 1, 10)
     TG-->>T: ok
-    T->>GC: post /api/v1/cart/items body productId + quantity
+    T->>GC: post /api/cart/items body productId + quantity
     GC->>GW: POST with Bearer JWT (timeout 10 s, no retry)
     alt added
         GW-->>GC: 201 CartResponse (live prices)
@@ -113,7 +113,7 @@ sequenceDiagram
     H->>T: tools/call checkout addressId=a1f3... (no confirm), X-Chat-Message-Id M1
     T->>TG: check(CHECKOUT) requires USER, ok
     T->>TG: requireConfirmation(confirm=null)
-    TG->>GC: preview reads, GET /api/v1/cart and GET /api/v1/users/me/addresses
+    TG->>GC: preview reads, GET /api/cart and GET /api/users/me/addresses
     GC->>GW: two GETs with Bearer JWT
     GW-->>GC: cart 2 items 2647.00 INR, address found
     TG-->>T: ToolRejectedException CONFIRMATION_REQUIRED with preview
@@ -124,7 +124,7 @@ sequenceDiagram
     T->>TG: check + requireConfirmation(confirm=true) ok
     T->>IK: forTool(ctx, checkout, null)
     IK-->>T: UUIDv5 of userId:M2:checkout:
-    T->>GC: post /api/v1/orders/checkout body addressId + Idempotency-Key
+    T->>GC: post /api/orders/checkout body addressId + Idempotency-Key
     GC->>GW: POST (timeout 10 s, 1 retry on connect error only)
     alt stock reserved
         GW-->>GC: 201 order PENDING_PAYMENT, payBefore 10:30Z
@@ -158,9 +158,9 @@ sequenceDiagram
     H->>T: tools/call pay_order orderId=e7c1..., method=CARD, cardToken=tok_fail, confirm=true
     T->>TG: check access, cross-field rule CARD needs cardToken, confirm ok
     T->>T: Idempotency-Key = UUIDv5(userId:msgId:pay_order:e7c1...)
-    T->>GC: post /api/v1/orders/e7c1.../pay with Idempotency-Key
+    T->>GC: post /api/orders/e7c1.../pay with Idempotency-Key
     GC->>GW: POST (timeout 10 s)
-    GW->>PY: POST /internal/v1/payments (by order-service)
+    GW->>PY: POST /internal/payments (by order-service)
     PY-->>GW: 201 status FAILED (decline is not an HTTP error internally)
     GW-->>GC: 402 PAYMENT_DECLINED, order now PAYMENT_FAILED
     GC-->>T: GatewayException 402
@@ -186,7 +186,7 @@ sequenceDiagram
     TG->>TG: ToolAccessRules requires users:read, not held, not ADMIN
     TG-->>T: ToolRejectedException TOOL_FORBIDDEN (required users:read)
     T-->>H: isError=true, code TOOL_FORBIDDEN, hint explain politely
-    Note over GC,GW: GatewayClient is never called. Even if it were, GET /api/v1/admin/users would return 403 FORBIDDEN (layer 3)
+    Note over GC,GW: GatewayClient is never called. Even if it were, GET /api/admin/users would return 403 FORBIDDEN (layer 3)
 ```
 **Notes**: metric `mcp_tool_forbidden_total{tool="admin_list_users",required="users:read"}` is incremented. Logged at WARN with `userId` (possible probing).
 
@@ -202,7 +202,7 @@ sequenceDiagram
     participant GW as api-gateway / user-service
     H->>T: tools/call admin_list_users status=ACTIVE (JWT roles [USER, ADMIN], permissions = full catalog)
     T->>TG: check(ADMIN_LIST_USERS) requires users:read, ok, requireOneOf(status)
-    T->>GC: get /api/v1/admin/users?status=ACTIVE&page=0&size=10
+    T->>GC: get /api/admin/users?status=ACTIVE&page=0&size=10
     GC->>GW: GET with admin JWT
     GW->>GW: edge rule ROLE_ADMIN or any permission, then user-service @PreAuthorize hasAuthority users:read
     GW-->>GC: 200 PageResponse total 134
@@ -228,7 +228,7 @@ sequenceDiagram
         H->>SEC: POST /mcp tools/call (JWT valid for 1 more second)
         SEC->>T: forward
         T->>T: RequestContextExtractor decodes again, still valid
-        T->>GC: GET /api/v1/orders
+        T->>GC: GET /api/orders
         GC->>GW: request arrives after exp
         GW-->>GC: 401 TOKEN_EXPIRED
         T-->>H: isError=true, code TOKEN_EXPIRED, hint session expired, sign in again, do not retry
@@ -247,7 +247,7 @@ sequenceDiagram
     participant CB as Circuit breaker gateway
     participant GW as api-gateway
     H->>T: tools/call list_my_orders
-    T->>GC: get /api/v1/orders
+    T->>GC: get /api/orders
     GC->>CB: permitted?
     alt circuit closed
         GC->>GW: GET
@@ -288,7 +288,7 @@ sequenceDiagram
     TG->>AR: requirementFor(admin_list_users)
     AR-->>TG: HasPermission users:read
     TG-->>T: ok (permission held)
-    T->>GC: get /api/v1/admin/users?search=rahul&page=0&size=10
+    T->>GC: get /api/admin/users?search=rahul&page=0&size=10
     GC->>GW: GET with the agent's JWT
     GW->>GW: edge rule ROLE_ADMIN or any permission, ok
     GW->>GW: user-service @PreAuthorize hasAuthority users:read, ok
@@ -324,14 +324,14 @@ sequenceDiagram
     A->>H: M1 "create a SUPPORT_AGENT role that can view users and orders and give it to meera@shopmcp.dev"
     H->>RT: tools/call admin_list_permissions (X-Chat-Message-Id M1)
     RT->>TG: check requires ADMIN, ok
-    RT->>GC: get /api/v1/admin/permissions
+    RT->>GC: get /api/admin/permissions
     GC->>GW: GET (admin JWT)
     GW-->>GC: 200 11 permissions
     RT-->>H: 11 permissions + chatTools from ToolAccessRules
     H->>H: LLM maps view users to users:read and view orders to orders:read
     H->>RT: tools/call admin_create_role name=SUPPORT_AGENT, permissions [users:read, orders:read], no confirm
     RT->>TG: check requires ADMIN ok, name pattern ok, not reserved, permissions in enum
-    TG->>GC: preview read, GET /api/v1/admin/roles?search=SUPPORT_AGENT
+    TG->>GC: preview read, GET /api/admin/roles?search=SUPPORT_AGENT
     GC->>GW: GET
     GW-->>GC: 200 no exact match
     TG-->>RT: CONFIRMATION_REQUIRED with preview
@@ -340,19 +340,19 @@ sequenceDiagram
     A->>H: M2 "yes"
     H->>RT: tools/call admin_create_role ..., confirm=true (X-Chat-Message-Id M2)
     RT->>TG: check ADMIN + local checks ok, confirm ok
-    RT->>GC: post /api/v1/admin/roles body name, description, permissions
+    RT->>GC: post /api/admin/roles body name, description, permissions
     GC->>GW: POST (timeout 10 s, no retry)
     GW-->>GC: 201 roleId 6a1d...
     RT-->>H: isError=false, role created, next assign it
     H->>RT: tools/call admin_list_users search=meera@shopmcp.dev
     RT->>TG: check requires users:read, ok (ADMIN)
-    RT->>GC: get /api/v1/admin/users?search=meera@shopmcp.dev&size=10
+    RT->>GC: get /api/admin/users?search=meera@shopmcp.dev&size=10
     GC->>GW: GET
     GW-->>GC: 200 1 user, Meera Iyer b7e2...
     RT-->>H: userId b7e2..., roles [USER]
     H->>RT: tools/call admin_assign_role userId=b7e2..., role=SUPPORT_AGENT, action=GRANT, no confirm
     RT->>TG: check ADMIN ok, role assignable, not self-revoke
-    TG->>GC: preview read, GET /api/v1/admin/users/b7e2...
+    TG->>GC: preview read, GET /api/admin/users/b7e2...
     GC->>GW: GET
     GW-->>GC: 200 Meera Iyer, ACTIVE, roles [USER]
     TG-->>RT: CONFIRMATION_REQUIRED with preview
@@ -361,7 +361,7 @@ sequenceDiagram
     A->>H: M3 "yes"
     H->>RT: tools/call admin_assign_role ..., confirm=true (X-Chat-Message-Id M3)
     RT->>TG: check ADMIN ok, confirm ok
-    RT->>GC: patch /api/v1/admin/users/b7e2.../roles body role SUPPORT_AGENT, action GRANT
+    RT->>GC: patch /api/admin/users/b7e2.../roles body role SUPPORT_AGENT, action GRANT
     GC->>GW: PATCH
     GW->>GW: hasRole ADMIN, INSERT user_roles + role_audit_events
     GW-->>GC: 200 roles [USER, SUPPORT_AGENT]

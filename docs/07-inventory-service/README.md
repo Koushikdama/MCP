@@ -12,7 +12,7 @@ Inventory-service is the **single source of truth for stock**. It keeps one inve
 - Expiry of abandoned reservations (safety net behind order-service's own 15‑minute expiry).
 - Stock returns after a confirmed order is cancelled.
 - The stock movement audit log (who changed what, when, and why).
-- Vendor stock management: restock, absolute adjustment, low‑stock threshold.
+- Store stock management for shop owners (`store:manage`): restock, absolute adjustment, low‑stock threshold, on their own store only.
 - Low‑stock detection and the `LOW_STOCK` notification trigger (at most once per dip below the threshold).
 - Batch availability lookups for cart-service and product-service.
 
@@ -33,8 +33,10 @@ Inventory-service is the **single source of truth for stock**. It keeps one inve
 | Database | `inventory_db` (MySQL 8.4, user `inventory_svc`) |
 | Base package | `com.shopmcp.inventory` |
 | Eureka name | `inventory-service` |
-| Gateway prefixes | `/api/v1/vendor/inventory/**`, `/api/v1/admin/inventory/**` |
-| Internal prefix | `/internal/v1/inventory/**` (not routed by the gateway) |
+| Gateway prefixes | `GET /api/inventory`, `/api/inventory/*`, `/api/inventory/*/movements` (gateway rule `inventory-read`); `POST /api/inventory/*/restock`, `PUT /api/inventory/*/adjust`, `PATCH /api/inventory/*/threshold` (gateway rule `inventory-write`) |
+| Internal prefix | `/internal/inventory/**` (not routed by the gateway, hidden from Swagger via `springdoc.paths-to-exclude`, no token: protected by the network, see §5.3) |
+| Bind address | `127.0.0.1` (`server.address`); `0.0.0.0` inside a private container network |
+| Caller identity | `X-User-*` headers set by the api-gateway, read by `GatewayUserFilter` (the service validates no token) |
 | Scheduled jobs | `ReservationExpiryJob` (every 60 s) |
 
 ## 4. Dependencies
@@ -43,8 +45,10 @@ Inventory-service is the **single source of truth for stock**. It keeps one inve
 
 | Service | Endpoint | Why | Failure behaviour |
 |---|---|---|---|
-| vendor-service | `GET /internal/v1/vendors/by-user/{userId}` | Resolve the caller's `vendorId` and check it is `APPROVED` (vendor endpoints only). Cached 60 s per `userId` | `503 DOWNSTREAM_UNAVAILABLE` (vendor endpoints only). Retried (idempotent GET) |
-| notification-service | `POST /internal/v1/notifications` | `LOW_STOCK` to the vendor | Fire‑and‑forget. Failure is logged at `WARN`, never fails the business request. No retry |
+| vendor-service | `GET /internal/vendors/by-user/{userId}` | Resolve the caller's own store (`vendorId`) and check it is `APPROVED` (own-store callers only: every write, and reads without `inventory:read`). Cached 60 s per `userId` | `503 DOWNSTREAM_UNAVAILABLE` (own-store callers only). Retried (idempotent GET) |
+| notification-service | `POST /internal/notifications` | `LOW_STOCK` to the vendor | Fire‑and‑forget. Failure is logged at `WARN`, never fails the business request. No retry |
+
+> Outgoing calls (`InternalWebClientFactory`) send `X-Correlation-Id` and, only when the request came from a gateway user (`GatewayAuthentication`), that user's `X-User-Id`. They send no token.
 
 > Inventory-service **never** calls product-service. The architecture allows only `inventory → vendor` and `inventory → notification`, which keeps the `product → inventory` call (create record on product creation) free of cycles.
 
@@ -52,96 +56,89 @@ Inventory-service is the **single source of truth for stock**. It keeps one inve
 
 | Caller | Endpoint(s) | When |
 |---|---|---|
-| product-service | `POST /internal/v1/inventory` | A vendor creates a product |
-| product-service | `POST /internal/v1/inventory/availability` | Product search / detail pages show `inStock` |
-| cart-service | `POST /internal/v1/inventory/availability` | Cart read / add / update |
-| order-service | `POST /internal/v1/inventory/reservations` | Checkout |
-| order-service | `POST /internal/v1/inventory/reservations/{id}/commit` | Payment succeeded |
-| order-service | `POST /internal/v1/inventory/reservations/{id}/release` | Payment window expired, user/admin cancel before payment, checkout compensation |
-| order-service | `POST /internal/v1/inventory/returns` | Cancel of a `CONFIRMED` order |
-| api-gateway | vendor + admin routes | Vendors and `inventory:read` holders, i.e. system `ADMIN` or a custom role (also via mcp-server tools) |
+| product-service | `POST /internal/inventory` | A vendor creates a product |
+| product-service | `POST /internal/inventory/availability` | Product search / detail pages show `inStock` |
+| cart-service | `POST /internal/inventory/availability` | Cart read / add / update |
+| order-service | `POST /internal/inventory/reservations` | Checkout |
+| order-service | `POST /internal/inventory/reservations/{id}/commit` | Payment succeeded |
+| order-service | `POST /internal/inventory/reservations/{id}/release` | Payment window expired, user/admin cancel before payment, checkout compensation |
+| order-service | `POST /internal/inventory/returns` | Cancel of a `CONFIRMED` order |
+| api-gateway | `/api/inventory/**` | Reads (gateway rule `inventory-read`): `inventory:read` holders (system `ADMIN` or a custom role) see every store, `store:manage` holders (approved shop owners) see their own. Writes (gateway rule `inventory-write`): `store:manage`, own store only. Also via mcp-server tools |
 
 ## 5. Configuration
 
+### 5.1 `application.yml`
+
+`application.yml` holds literal values (no `${VAR:default}` placeholders):
+
 ```yaml
 server:
-  port: ${SERVER_PORT:8084}
+  port: 8084
+  address: 127.0.0.1
 
 spring:
   application:
     name: inventory-service
-  r2dbc:
-    url: r2dbc:mysql://${DB_HOST:localhost}:3306/inventory_db?serverZoneId=UTC
-    username: ${DB_USER:inventory_svc}
-    password: ${DB_PASSWORD:inventory_pwd}
-    pool:
-      initial-size: 5
-      max-size: 20
-      max-idle-time: 30m
-      validation-query: SELECT 1
-  flyway:
-    url: jdbc:mysql://${DB_HOST:localhost}:3306/inventory_db
-    user: ${DB_USER:inventory_svc}
-    password: ${DB_PASSWORD:inventory_pwd}
-    locations: classpath:db/migration
   jackson:
     default-property-inclusion: non_null
-  security:
-    oauth2:
-      resourceserver:
-        jwt:
-          jwk-set-uri: ${AUTH_JWKS_URI:http://localhost:8081/.well-known/jwks.json}
-
-eureka:
-  client:
-    service-url:
-      defaultZone: ${EUREKA_URL:http://localhost:8761/eureka}
 
 shopmcp:
-  security:
-    issuer: shopmcp-auth
-    audience: shopmcp-api
-    internal-token: ${INTERNAL_TOKEN:change-me-local-only}
+  firebase:
+    project-id: <Firebase project id>
+    credentials-path: <service-account JSON, git-ignored>
+  services:
+    vendor-service: http://localhost:8082
+    notification-service: http://localhost:8088
   inventory:
     max-stock-per-product: 1000000        # upper bound for available after restock/adjust
+    default-low-stock-threshold: 5
     reservation:
       default-ttl-minutes: 15             # used when the caller omits ttlMinutes
-      max-ttl-minutes: 60
     expiry:
-      enabled: ${RESERVATION_EXPIRY_ENABLED:true}
-      fixed-delay: ${RESERVATION_EXPIRY_DELAY:60s}
+      enabled: true
+      fixed-delay: 60s
       initial-delay: 30s
-      grace-period: ${RESERVATION_EXPIRY_GRACE:5m}
+      grace-period: 5m
       batch-size: 100
     vendor-cache:
       ttl: 60s
       max-size: 10000
 
-resilience4j:
-  circuitbreaker:
-    instances:
-      vendor:       { sliding-window-size: 20, failure-rate-threshold: 50, wait-duration-in-open-state: 30s }
-      notification: { sliding-window-size: 20, failure-rate-threshold: 50, wait-duration-in-open-state: 30s }
-
 management:
   endpoints.web.exposure.include: health,info,prometheus
   endpoint.health.probes.enabled: true
+
+springdoc:
+  paths-to-exclude: /internal/**
+  swagger-ui.path: /swagger-ui.html
 ```
 
-| Env variable | Default | Description |
-|---|---|---|
-| `SERVER_PORT` | `8084` | HTTP port |
-| `DB_HOST` | `localhost` | MySQL host |
-| `DB_USER` | `inventory_svc` | DB user (granted on `inventory_db` only) |
-| `DB_PASSWORD` | `inventory_pwd` | DB password (local only; inject a secret elsewhere) |
-| `EUREKA_URL` | `http://localhost:8761/eureka` | Eureka server |
-| `AUTH_JWKS_URI` | `http://localhost:8081/.well-known/jwks.json` | JWKS for JWT validation |
-| `INTERNAL_TOKEN` | `change-me-local-only` | Shared secret for `/internal/**` (must match every service) |
-| `RESERVATION_EXPIRY_ENABLED` | `true` | Turn the expiry job off (e.g. in some tests) |
-| `RESERVATION_EXPIRY_DELAY` | `60s` | Delay between expiry job runs |
-| `RESERVATION_EXPIRY_GRACE` | `5m` | Extra time after `expires_at` before the job releases a reservation |
+There is no JWT / JWKS setting, no issuer or audience and no internal token: the api-gateway authenticates every request. `shopmcp.firebase.emulator-host` is not in the file; unset means real Firestore.
 
-Properties are bound to `InventoryProperties` (`@ConfigurationProperties("shopmcp.inventory")`).
+### 5.2 Overrides
+
+Any property can be overridden with an environment variable named by Spring relaxed binding of its path:
+
+| Env variable | Property | Example use |
+|---|---|---|
+| `SERVER_PORT` | `server.port` | Other HTTP port |
+| `SERVER_ADDRESS` | `server.address` | `0.0.0.0` inside a container / Kubernetes network |
+| `SHOPMCP_FIREBASE_PROJECTID` | `shopmcp.firebase.project-id` | Other Firebase project |
+| `SHOPMCP_FIREBASE_CREDENTIALSPATH` | `shopmcp.firebase.credentials-path` | Mounted service-account file |
+| `SHOPMCP_FIREBASE_EMULATORHOST` | `shopmcp.firebase.emulator-host` | Use the Firestore emulator (e.g. `localhost:8085`) |
+| `SHOPMCP_SERVICES_VENDORSERVICE` | `shopmcp.services.vendor-service` | vendor-service base URL |
+| `SHOPMCP_SERVICES_NOTIFICATIONSERVICE` | `shopmcp.services.notification-service` | notification-service base URL |
+| `SHOPMCP_INVENTORY_EXPIRY_ENABLED` | `shopmcp.inventory.expiry.enabled` | Turn the expiry job off (e.g. in some tests) |
+| `SHOPMCP_INVENTORY_EXPIRY_FIXEDDELAY` | `shopmcp.inventory.expiry.fixed-delay` | Delay between expiry job runs |
+| `SHOPMCP_INVENTORY_EXPIRY_GRACEPERIOD` | `shopmcp.inventory.expiry.grace-period` | Extra time after `expires_at` before the job releases a reservation |
+
+Properties are bound to `InventoryProperties` (`@ConfigurationProperties("shopmcp.inventory")`), `ServiceUrls` (`shopmcp.services`) and `FirebaseProperties` (`shopmcp.firebase`).
+
+### 5.3 Security model
+
+- The api-gateway is the only entry point and the only place that authenticates and authorises. It validates the Firebase ID token, runs the logout / disable session check, applies the access rules (`inventory-read`, `inventory-write`), strips any client-sent `X-User-*` header and sets `X-User-Id`, `X-User-Email`, `X-User-Name` (URL-encoded UTF-8, omitted if absent), `X-User-Roles` and `X-User-Permissions` (comma-joined, `ADMIN` already expanded).
+- `GatewayUserFilter` turns those headers into a `CurrentUser` wrapped in a `GatewayAuthentication` (authorities `ROLE_<role>`). No `X-User-Id` → anonymous; `X-User-Permissions` alone is ignored. `SecurityConfig` permits every exchange; endpoints that need a user (1–6) fail with `401 UNAUTHORIZED` through `CurrentUserResolver.currentUser()`.
+- `/internal/**` needs no token. Only the same machine can reach the service (`server.address: 127.0.0.1`); in a container / Kubernetes deployment the services run with `SERVER_ADDRESS=0.0.0.0` inside the private network and only the gateway is exposed.
 
 ## 6. Package structure
 
@@ -149,17 +146,19 @@ Properties are bound to `InventoryProperties` (`@ConfigurationProperties("shopmc
 inventory-service/src/main/java/com/shopmcp/inventory/
 ├── InventoryServiceApplication.java
 ├── controller/
-│   ├── VendorInventoryController.java       # /api/v1/vendor/inventory/**
-│   ├── AdminInventoryController.java        # /api/v1/admin/inventory/**
-│   ├── InternalInventoryController.java     # /internal/v1/inventory, /availability, /returns
-│   └── InternalReservationController.java   # /internal/v1/inventory/reservations/**
+│   ├── InventoryController.java             # /api/inventory/** (reads scoped by permission, own-store writes)
+│   ├── InternalInventoryController.java     # /internal/inventory, /availability, /returns
+│   └── InternalReservationController.java   # /internal/inventory/reservations/**
 ├── service/
-│   ├── InventoryService.java                # create, availability, vendor/admin reads, restock, adjust, threshold
+│   ├── InventoryAccessService.java          # permissions → InventoryScope (all stores or own store)
+│   ├── InventoryScope.java                  # record: userId + vendorId (null = every store)
+│   ├── StorePermissions.java                # "store:manage" constant
+│   ├── InventoryService.java                # create, availability, scoped reads, restock, adjust, threshold
 │   ├── ReservationService.java              # reserve, commit, release, expire
 │   ├── StockReturnService.java              # returns after cancel of a confirmed order
 │   ├── StockMovementService.java            # movement queries (paged, filtered)
 │   ├── LowStockService.java                 # evaluate / reset low-stock flag, trigger notification
-│   └── VendorContextService.java            # userId → APPROVED vendorId (cached)
+│   └── StoreContextService.java             # userId → APPROVED vendorId (cached)
 ├── repository/
 │   ├── InventoryItemRepository.java         # Spring Data R2DBC (simple finders)
 │   ├── StockUpdateRepository.java           # DatabaseClient: conditional atomic UPDATEs
@@ -189,6 +188,9 @@ inventory-service/src/main/java/com/shopmcp/inventory/
 ├── client/
 │   ├── VendorClient.java
 │   ├── NotificationClient.java
+│   ├── InternalWebClientFactory.java        # WebClient per base URL; forwards X-Correlation-Id and the gateway user's X-User-Id
+│   ├── InternalClientConfig.java
+│   ├── DownstreamGuard.java  RetryPolicy.java
 │   └── dto/  VendorSummaryDto, NotificationRequestDto
 ├── exception/
 │   ├── InventoryNotFoundException.java
@@ -199,7 +201,14 @@ inventory-service/src/main/java/com/shopmcp/inventory/
 │   ├── ReservationNotActiveException.java
 │   └── VendorNotActiveException.java
 ├── security/
-│   └── SecurityConfig.java
+│   ├── SecurityConfig.java                  # anyExchange().permitAll(); no token validation
+│   ├── ShopSecurity.java                    # stateless chain + GatewayUserFilter at AUTHENTICATION
+│   ├── GatewayUserFilter.java               # X-User-* headers → CurrentUser (no X-User-Id = anonymous)
+│   ├── GatewayAuthentication.java           # Authentication holding the CurrentUser, ROLE_<role> authorities
+│   ├── InternalHeaders.java                 # X-User-Id, X-User-Email, X-User-Name, X-User-Roles, X-User-Permissions
+│   ├── CurrentUser.java  CurrentUserResolver.java
+│   ├── ProblemDetailAuthenticationEntryPoint.java  ProblemDetailAccessDeniedHandler.java  SecuritySupportConfig.java
+│   └── Permission.java  SystemRole.java
 ├── scheduler/
 │   └── ReservationExpiryJob.java
 └── config/
@@ -210,9 +219,7 @@ inventory-service/src/main/java/com/shopmcp/inventory/
 
 src/main/resources/
 ├── application.yml
-├── application-local.yml
-├── db/migration/V1__create_tables.sql
-└── db/local/R__seed.sql
+└── firestore.indexes.json
 ```
 
 ## 7. Business rules
@@ -229,12 +236,12 @@ src/main/resources/
 10. A `RESERVED` reservation can still be committed after `expires_at` until the expiry job picks it up (`expires_at + 5 min` grace). order-service owns the payment deadline; inventory's job is only a safety net.
 11. **Returns** are accepted only for a `COMMITTED` reservation of the same `orderId`, only for products in that reservation and never more than the reserved quantity. Each product is returned at most once per order (unique movement key `(reference_id = orderId, product_id, type = RETURN)`).
 12. **Every stock change writes exactly one stock movement per product** in the same transaction. Movements are never updated or deleted.
-13. **Vendors see and change only their own inventory.** Every vendor query filters by `vendor_id` in SQL; a product of another vendor returns `404 INVENTORY_NOT_FOUND` (never 403). The vendor must be `APPROVED`, else `403 VENDOR_NOT_ACTIVE`.
-14. **Restock** adds `1..100000` units; **adjust** sets `available` to an absolute value `0..1,000,000` with a mandatory reason; a restock that would push available above `max-stock-per-product` (1,000,000) → `400 INVALID_STOCK_ADJUSTMENT`. Adjusting to the current value is rejected with `400 INVALID_STOCK_ADJUSTMENT` (nothing to record). Reserved quantity is never changed by vendors.
+13. **Shop owners see and change only their own store.** A caller without `inventory:read` is scoped to their own `vendorId`; a product of another store returns `404 INVENTORY_NOT_FOUND` (never 403). Writes are always own-store, even for a caller who also holds `inventory:read`. The vendor must be `APPROVED`, else `403 VENDOR_NOT_ACTIVE`.
+14. **Restock** adds `1..100000` units; **adjust** sets `available` to an absolute value `0..1,000,000` with a mandatory reason; a restock that would push available above `max-stock-per-product` (1,000,000) → `400 INVALID_STOCK_ADJUSTMENT`. Adjusting to the current value is rejected with `400 INVALID_STOCK_ADJUSTMENT` (nothing to record). Reserved quantity is never changed by shop owners.
 15. **Low stock** = `available_quantity <= low_stock_threshold`. When a product becomes low and `low_stock_notified = false`, the flag is set atomically and **one** `LOW_STOCK` notification is sent (fire‑and‑forget). The flag is reset when `available` rises above the threshold, so the next dip notifies again.
 16. Low‑stock evaluation runs after **commit, adjust, restock and threshold change**. Increases (release, expiry, return) only reset the flag. Reserve does not evaluate (the hold may be released).
-17. Inventory stores no product names. Vendor/admin list responses carry `productId`; clients combine them with product data from product-service (`GET /api/v1/vendor/products` / `GET /api/v1/admin/products`). See [03-api-endpoints.md §1](03-api-endpoints.md).
-18. **Admin endpoints are permission‑gated, not role‑gated.** `GET /admin/inventory` and `GET /admin/inventory/{productId}/movements` need `inventory:read` (`@PreAuthorize("hasAuthority('inventory:read')")`). System `ADMIN` holds every permission; a custom role such as `CATALOG_MANAGER` may hold it. Missing permission → `403 FORBIDDEN`. Admin endpoints are read‑only: there is no admin stock write. See [07-roles-and-permissions.md](../01-cross-cutting/07-roles-and-permissions.md).
+17. Inventory stores no product names. List responses carry `productId`; clients combine them with product data from product-service (`GET /api/products`). See [03-api-endpoints.md §1](03-api-endpoints.md).
+18. **No role-specific endpoints; access checks live in the api-gateway.** One set of endpoints under `/api/inventory`. Gateway rule `inventory-read` (`GET /api/inventory`, `/api/inventory/*`, `/api/inventory/*/movements`) needs `inventory:read` or `store:manage`; gateway rule `inventory-write` (`POST …/restock`, `PUT …/adjust`, `PATCH …/threshold`) needs `store:manage`. System `ADMIN` holds every delegable permission; a custom role such as `CATALOG_MANAGER` may hold `inventory:read`; approved shop owners hold `store:manage`. The service has no method security and no role checks: it reads the caller's permissions from the gateway-set `X-User-Permissions` (only together with `X-User-Id`; no `X-User-Id` → `401 UNAUTHORIZED`) to pick the scope. The service validates no token itself. `inventory:read` → every store (it wins when the caller holds both); otherwise `store:manage` → own store; neither → `403 FORBIDDEN`. There is no cross‑store stock write. See [07-roles-and-permissions.md](../01-cross-cutting/07-roles-and-permissions.md).
 
 ## 8. Scheduled jobs
 
@@ -250,5 +257,5 @@ src/main/resources/
 |---|---|
 | [01-entities-and-er-diagram.md](01-entities-and-er-diagram.md) | Tables, ER diagram, enums, Flyway DDL, sample data |
 | [02-class-diagram.md](02-class-diagram.md) | Class diagram, DTO catalog, exceptions, mappers |
-| [03-api-endpoints.md](03-api-endpoints.md) | Vendor, admin and internal endpoints |
+| [03-api-endpoints.md](03-api-endpoints.md) | Inventory endpoints (scoped by permission) and internal endpoints |
 | [04-sequence-flows.md](04-sequence-flows.md) | Reserve, commit, release, expiry, returns, restock + low stock, reservation state diagram |

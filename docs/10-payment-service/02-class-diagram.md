@@ -14,15 +14,11 @@ classDiagram
         <<RestController>>
         -PaymentQueryService queryService
         -CurrentUserResolver currentUserResolver
-        +listByOrder(String orderId) Flux~PaymentResponse~
+        +list(PaymentSearchRequest request) Mono~PageResponse~PaymentResponse~~
         +getById(String paymentId) Mono~PaymentResponse~
+        -listOwn(String userId, PaymentSearchRequest request) Mono~PageResponse~PaymentResponse~~
     }
-    class AdminPaymentController {
-        <<RestController>>
-        -PaymentQueryService queryService
-        +search(AdminPaymentSearchRequest request) Mono~PageResponse~AdminPaymentResponse~~
-    }
-    note for AdminPaymentController "PreAuthorize hasAuthority payments:read on search"
+    note for PaymentController "gateway rule payments-read. payments:read in X-User-Permissions selects the ledger view, otherwise own view"
     class InternalPaymentController {
         <<RestController>>
         -PaymentService paymentService
@@ -47,9 +43,10 @@ classDiagram
     }
     class PaymentQueryService {
         <<Service>>
-        +findOwnByOrder(String userId, String orderId) Flux~PaymentResponse~
+        +findOwnByOrder(String userId, String orderId, PageQuery page) Mono~PageResponse~PaymentResponse~~
         +findOwnById(String userId, String paymentId) Mono~PaymentResponse~
-        +search(AdminPaymentSearchRequest request) Mono~PageResponse~AdminPaymentResponse~~
+        +findById(String paymentId) Mono~PaymentResponse~
+        +search(PaymentSearchRequest request) Mono~PageResponse~PaymentResponse~~
         -refundsByPayment(List~String~ paymentIds) Mono~Map~
     }
     class PaymentDetailsValidator {
@@ -120,7 +117,7 @@ classDiagram
         <<Component>>
         +toDto(Payment payment) PaymentDto
         +toResponse(Payment payment, List~Refund~ refunds) PaymentResponse
-        +toAdminResponse(Payment payment, List~Refund~ refunds) AdminPaymentResponse
+        +toOwnResponse(Payment payment, List~Refund~ refunds) PaymentResponse
         +toRefundResponse(Refund refund) RefundResponse
         +toChargeCommand(ChargePaymentRequest request) ChargeCommand
         +toNewPayment(ChargePaymentRequest request, ChargeResult result, String upiIdMasked) Payment
@@ -128,7 +125,6 @@ classDiagram
     }
 
     PaymentController --> PaymentQueryService
-    AdminPaymentController --> PaymentQueryService
     InternalPaymentController --> PaymentService
     InternalPaymentController --> RefundService
 
@@ -157,11 +153,69 @@ classDiagram
     MockPaymentProvider --> ProviderReferenceGenerator
 ```
 
-> **Method security:** `AdminPaymentController.search` carries `@PreAuthorize("hasAuthority('payments:read')")` (permission, not role; see [07-roles-and-permissions.md §3](../01-cross-cutting/07-roles-and-permissions.md#3-permission-catalog-master-list)). `SecurityConfig` (with `@EnableReactiveMethodSecurity`) keeps `/api/v1/admin/**` at `.authenticated()`; the gateway already requires `ROLE_ADMIN` or at least one permission.
+> **Access and scoping:** both `PaymentController` endpoints sit behind gateway rule `payments-read` (`payments:read` or `payments:read:own`, see [07-roles-and-permissions.md §3](../01-cross-cutting/07-roles-and-permissions.md#3-permission-catalog-master-list)). `SecurityConfig` is `anyExchange().permitAll()` with no method security; the service has no role or permission guards. `CurrentUserResolver.currentUser()` returns the caller that `GatewayUserFilter` built from the gateway's `X-User-*` headers, including the permissions in `X-User-Permissions` (see §1.1a). `CurrentUser.hasPermission(Permission.PAYMENTS_READ)` picks the ledger view (`search`, `findById`); otherwise the own view (`findOwnByOrder`, `findOwnById`) filters by `userId`.
 >
-> `PaymentRepository` and `RefundRepository` extend `R2dbcRepository` for their entity with a `String` id. `save` and `findById` come from that interface. `PaymentQueryRepository` is a plain `@Repository` class for the admin filters, so the dynamic SQL still lives in `repository/`.
+> `PaymentRepository` and `RefundRepository` extend `R2dbcRepository` for their entity with a `String` id. `save` and `findById` come from that interface. `PaymentQueryRepository` is a plain `@Repository` class for the ledger filters, so the dynamic SQL still lives in `repository/`.
 >
 > `PaymentProvider` is the one interface in the service (the layering rule allows an interface when there are two or more implementations, and Razorpay/Stripe are planned). Controllers and services never see `MockPaymentProvider` directly.
+
+### 1.1a Caller identity (`security/`)
+
+Payment-service validates no token and checks no internal token. The api-gateway validates the Firebase ID token, runs the session check and its rule table, strips client-sent `X-User-*` headers and sets them from the verified token.
+
+```mermaid
+classDiagram
+    direction LR
+    class GatewayUserFilter {
+        <<WebFilter, at AUTHENTICATION in the security chain>>
+        +filter(ServerWebExchange exchange, WebFilterChain chain) Mono~Void~
+        +currentUser(HttpHeaders headers)$ Optional~CurrentUser~
+    }
+    class GatewayHeaders {
+        <<constants>>
+        USER_ID = X-User-Id
+        USER_EMAIL = X-User-Email
+        USER_NAME = X-User-Name
+        USER_ROLES = X-User-Roles
+        USER_PERMISSIONS = X-User-Permissions
+    }
+    class GatewayAuthentication {
+        <<AbstractAuthenticationToken>>
+        +getPrincipal() CurrentUser
+        +getName() String
+    }
+    class CurrentUser {
+        <<record>>
+        String userId
+        String email
+        String name
+        Set~String~ roles
+        Set~String~ permissions
+        +hasPermission(Permission p) boolean
+    }
+    class CurrentUserResolver {
+        +currentUser() Mono~CurrentUser~
+        +optionalCurrentUser() Mono~CurrentUser~
+        +permissions() Mono~Set~
+    }
+    class SecurityConfig {
+        <<anyExchange permitAll>>
+        +securityWebFilterChain(ServerHttpSecurity http, ShopSecurity shopSecurity) SecurityWebFilterChain
+    }
+    class ShopSecurity {
+        +statelessGatewayTrust(ServerHttpSecurity http) ServerHttpSecurity
+    }
+    SecurityConfig --> ShopSecurity
+    ShopSecurity --> GatewayUserFilter
+    GatewayUserFilter ..> GatewayHeaders
+    GatewayUserFilter ..> GatewayAuthentication : X-User-Id present
+    GatewayAuthentication --> CurrentUser
+    CurrentUserResolver ..> GatewayAuthentication
+```
+
+- `X-User-Id` present → `CurrentUser` (email and name URL-decoded, roles and permissions split on `,`); `GatewayAuthentication` grants `ROLE_<role>` authorities.
+- No `X-User-Id` → anonymous: `currentUser()` → `401 UNAUTHORIZED` on both public endpoints. Permissions live only on `CurrentUser`, so `X-User-Permissions` without `X-User-Id` is ignored (`permissions()` is empty).
+- `/internal/**` uses no `CurrentUser`; `X-User-Id` there is informational only.
 
 ### 1.2 Entities, provider DTOs and exceptions
 
@@ -317,7 +371,7 @@ All DTOs are Java **records**. UUID fields use `@Pattern(regexp = ValidationPatt
 
 ### 2.1 Request DTOs
 
-**`ChargePaymentRequest`** (`POST /internal/v1/payments`, exact §5.6 field names)
+**`ChargePaymentRequest`** (`POST /internal/payments`, exact §5.6 field names)
 
 | Field | Type | Annotations | Notes |
 |---|---|---|---|
@@ -332,7 +386,7 @@ All DTOs are Java **records**. UUID fields use `@Pattern(regexp = ValidationPatt
 
 > **Why `cardToken` and `upiId` have no Bean Validation annotations:** a Bean Validation failure echoes the value in `errors[].rejectedValue` of the 400 body and often in logs. Checking them in `PaymentDetailsValidator` gives a dedicated `INVALID_PAYMENT_DETAILS` code and a `detail` that never contains the value. The record also **overrides `toString()`** to print `cardToken=***` and `upiId=<masked>`, so an accidental `log.debug("{}", request)` cannot leak them. `ChargeCommand` does the same.
 
-**`RefundPaymentRequest`** (`POST /internal/v1/payments/{paymentId}/refunds`)
+**`RefundPaymentRequest`** (`POST /internal/payments/{paymentId}/refunds`)
 
 | Field | Type | Annotations | Notes |
 |---|---|---|---|
@@ -340,7 +394,7 @@ All DTOs are Java **records**. UUID fields use `@Pattern(regexp = ValidationPatt
 | `reason` | `String` | `@NotBlank @Size(max = 255)` | Stored in `refunds.reason` |
 | `idempotencyKey` | `String` | `@NotBlank @Size(max = 100)` | order-service sends `refund:{orderId}` |
 
-**`AdminPaymentSearchRequest`** (query parameters of `GET /api/v1/admin/payments`, bound with `@Valid @ModelAttribute`)
+**`PaymentSearchRequest`** (query parameters of `GET /api/payments`, bound with `@Valid @ModelAttribute`; validated in both views. The own view requires `orderId`, applies `page`/`size` and ignores the other filters and `sort`)
 
 | Field | Type | Annotations | Default |
 |---|---|---|---|
@@ -353,7 +407,7 @@ All DTOs are Java **records**. UUID fields use `@Pattern(regexp = ValidationPatt
 | `size` | `Integer` | `@Min(1) @Max(100)` | `20` |
 | `sort` | `String` | `@Pattern(regexp = "^(createdAt|amount)(,(asc|desc))?$")` | `createdAt,desc` |
 
-Plus `@AssertTrue(message = "from must be before to") boolean isRangeValid()` (true when either bound is missing). Defaults are applied in the record's compact constructor. `toPageable()` builds `PageRequest.of(page, size, Sort.by(dir, field).and(Sort.by(dir, "id")))`. The `id` tie‑breaker keeps paging stable when two payments share a timestamp.
+Plus `@AssertTrue(message = "from must be before to") boolean isRangeValid()` (true when either bound is missing). Defaults are applied in the record's compact constructor. `PaymentQueryService` turns `page`/`size` into a `PageQuery` and `sort` into a `SortQuery` (`createdAt` or `amount`).
 
 ### 2.2 Response DTOs
 
@@ -375,11 +429,12 @@ Plus `@AssertTrue(message = "from must be before to") boolean isRangeValid()` (t
 
 > order-service's `client/dto/PaymentDto` must match these names. Refund details are not in `PaymentDto`: order-service only needs `status: REFUNDED`.
 
-**`PaymentResponse`** (customer view)
+**`PaymentResponse`** (one record for both views of `/api/payments`)
 
 | Field | Type | Notes |
 |---|---|---|
 | `id`, `orderId` | `String` | |
+| `userId` | `String` | Only with `payments:read`; null (omitted) in the own view |
 | `amount` | `BigDecimal` | |
 | `currency` | `String` | |
 | `method` | `PaymentMethod` | |
@@ -392,8 +447,6 @@ Plus `@AssertTrue(message = "from must be before to") boolean isRangeValid()` (t
 | `refundedAt` | `Instant` | Only when `REFUNDED` |
 | `refunds` | `List<RefundResponse>` | Oldest first. Empty list if none |
 | `createdAt`, `updatedAt` | `Instant` | |
-
-**`AdminPaymentResponse`**: every `PaymentResponse` field plus `userId` (`String`).
 
 **`RefundResponse`**
 
@@ -416,15 +469,13 @@ Plus `@AssertTrue(message = "from must be before to") boolean isRangeValid()` (t
 | `InvalidPaymentDetailsException` | `INVALID_PAYMENT_DETAILS` | 400 | `PaymentDetailsValidator` | `CARD` without a valid `cardToken`, `UPI` without a valid `upiId` |
 | `IdempotencyKeyReusedException` | `IDEMPOTENCY_KEY_REUSED` (common) | 422 | `PaymentService`, `RefundService` | Charge key reused with another fingerprint, or refund key reused for another payment |
 
-All extend `ShopException(code, HttpStatus, detail)` from `shopmcp-common`. `GlobalExceptionHandler` turns them into RFC 9457 Problem Details. Errors produced by common code:
+All extend `ShopException(code, HttpStatus, detail)` in the service's `exception` package. `GlobalExceptionHandler` turns them into RFC 9457 Problem Details. Errors produced by common code:
 
 | Source | Code | HTTP |
 |---|---|---|
 | `WebExchangeBindException`, `HandlerMethodValidationException` | `VALIDATION_FAILED` | 400 |
 | Unreadable JSON, unknown enum value in the body | `MALFORMED_REQUEST` | 400 |
-| `InternalTokenFilter` | `INVALID_INTERNAL_TOKEN` | 401 |
-| Resource server (missing/invalid JWT) | `UNAUTHORIZED` / `TOKEN_EXPIRED` | 401 |
-| `@PreAuthorize` (caller lacks `payments:read`) | `FORBIDDEN` | 403 |
+| `CurrentUserResolver.currentUser()` on a public endpoint without `X-User-Id` | `UNAUTHORIZED` | 401 |
 | Anything else (including a violated DB `CHECK`) | `INTERNAL_ERROR` | 500 |
 
 Example `detail` texts (never include tokens, UPI ids or keys):
@@ -441,8 +492,8 @@ Example `detail` texts (never include tokens, UPI ids or keys):
 | Method | From → To | Rules |
 |---|---|---|
 | `toDto` | `Payment` → `PaymentDto` | Exactly the 11 §5.6 fields. No card/UPI details, no key |
-| `toResponse` | `Payment` + `List<Refund>` → `PaymentResponse` | Refunds sorted by `createdAt` ascending. `refundedAmount` always set |
-| `toAdminResponse` | `Payment` + `List<Refund>` → `AdminPaymentResponse` | Same as `toResponse` + `userId` |
+| `toResponse` | `Payment` + `List<Refund>` → `PaymentResponse` | `payments:read` view: includes `userId`. Refunds sorted by `createdAt` ascending. `refundedAmount` always set |
+| `toOwnResponse` | `Payment` + `List<Refund>` → `PaymentResponse` | Own view: same as `toResponse` with `userId` null |
 | `toRefundResponse` | `Refund` → `RefundResponse` | Never includes `idempotencyKey` |
 | `toChargeCommand` | `ChargePaymentRequest` → `ChargeCommand` | Passes `idempotencyKey` through so a real provider can deduplicate. Sends only the field that matches `method` (`cardToken` **or** `upiId`) |
 | `toNewPayment` | request + `ChargeResult` + masked UPI → `Payment` | `Payment.newCharge(…)`, then status `SUCCEEDED`/`FAILED`, provider reference, brand/last4 (CARD), `upiIdMasked` (UPI), failure code/reason. **Never** copies `cardToken` or the raw `upiId` |
@@ -572,7 +623,7 @@ public class MockPaymentProvider implements PaymentProvider {
 
 At startup the mock logs one WARN: `Mock payment provider active. No real money moves.` A future `RazorpayPaymentProvider` uses `@ConditionalOnProperty(havingValue = "razorpay")`, sends `idempotencyKey` as the provider's idempotency header, and maps provider errors (not declines) to `503 DOWNSTREAM_UNAVAILABLE` / `504 DOWNSTREAM_TIMEOUT` without inserting a row.
 
-### 5.4 `PaymentQueryRepository` (admin filters)
+### 5.4 `PaymentQueryRepository` (ledger filters, `payments:read` view)
 
 ```java
 public Flux<Payment> search(PaymentSearchCriteria c, Pageable pageable) {
@@ -594,4 +645,4 @@ private Criteria where(PaymentSearchCriteria c) {
 }
 ```
 
-`PaymentQueryService.search` zips the two: `Mono.zip(search(c, p).collectList(), count(c))`, loads refunds for the page with one `findByPaymentIdIn(ids)` query, and builds `PageResponse<AdminPaymentResponse>`.
+`PaymentQueryService.search` zips the two: `Mono.zip(search(c, p).collectList(), count(c))`, loads refunds for the page with one `findByPaymentIdIn(ids)` query, and builds `PageResponse<PaymentResponse>` with `toResponse`. The own view (`findOwnByOrder`) does not use this repository: it loads the caller's attempts for one order with `findByOrderIdAndUserIdOrderByCreatedAtDesc`, cuts the requested `page`/`size` slice in memory and maps with `toOwnResponse`.

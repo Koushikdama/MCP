@@ -1,0 +1,6 @@
+shopmcp:
+  gateway:
+    firebase-auth:
+      api-key: ""
+    google:
+      client-secret: ""

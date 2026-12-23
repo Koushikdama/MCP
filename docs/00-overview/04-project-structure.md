@@ -2,17 +2,14 @@
 
 ## 1. Repository layout
 
-Each service is its **own Spring Boot project** with its own `pom.xml`, so it can be built, run and deployed independently. A root aggregator POM lets you build everything with one command. The `shopmcp-common` library holds code that would otherwise be copy‑pasted (error model, security, correlation ID, internal WebClient setup).
+Each service is its **own Spring Boot project**: its own `pom.xml` with `spring-boot-starter-parent` as parent, its own dependency versions, its own Maven wrapper and its own Firebase project. It builds, runs and deploys on its own (`cd cart-service && ./mvnw package`). There is **no shared library**: code every service needs (error model, security, correlation id, internal WebClient, Firestore helpers) is copied into each service's own packages, and each copy may evolve with its service. The root `pom.xml` is only an aggregator (no parent, no shared versions), so `./mvnw install` at the root builds everything in one command.
 
 ```
-MCP_PROJECT/
+MCP/
 ├── README.md
-├── pom.xml                          # aggregator (packaging=pom, <modules>)
-├── docker-compose.yml               # MySQL (+ optional Zipkin)
-├── docker/mysql/init/01-create-databases.sql
+├── pom.xml                          # aggregator only (packaging=pom, <modules>)
+├── mvnw, .mvn/                      # wrapper for the aggregator build
 ├── docs/                            # ← this documentation
-├── shopmcp-common/                  # shared library (jar, NOT a Spring Boot app)
-├── discovery-server/
 ├── api-gateway/
 ├── user-service/
 ├── vendor-service/
@@ -21,10 +18,15 @@ MCP_PROJECT/
 ├── cart-service/
 ├── order-service/
 ├── payment-service/
-├── notification-service/
-├── mcp-server/
-└── mcp-chat-client/
+└── notification-service/
+    ├── pom.xml                      # standalone: parent spring-boot-starter-parent
+    ├── mvnw, .mvn/                  # its own wrapper
+    ├── firebase.json                # points the Firebase CLI at its index file
+    ├── secrets/                     # its own service-account key (git-ignored)
+    └── src/
 ```
+
+mcp-server and mcp-chat-client are planned and not part of this build.
 
 Base package: **`com.shopmcp.<service>`**, e.g. `com.shopmcp.user`, `com.shopmcp.order`.
 
@@ -38,14 +40,14 @@ Base package: **`com.shopmcp.<service>`**, e.g. `com.shopmcp.user`, `com.shopmcp
     │   ├── java/com/shopmcp/<service>/
     │   │   ├── <Service>Application.java
     │   │   ├── controller/          # @RestController — HTTP only: validate, call service, map status
-    │   │   │   ├── XxxController.java          # public API  /api/v1/...
-    │   │   │   ├── AdminXxxController.java     # admin API   /api/v1/admin/...
-    │   │   │   └── InternalXxxController.java  # internal    /internal/v1/...
+    │   │   │   ├── XxxController.java          # public API  /api/... (customers, shop owners and staff, one endpoint per resource)
+    │   │   │   └── InternalXxxController.java  # internal    /internal/...
     │   │   ├── service/             # business logic, transactions, authorization (ownership)
     │   │   │   └── XxxService.java             # concrete class; add an interface only if there are 2+ impls
-    │   │   ├── repository/          # Spring Data R2DBC repositories + custom queries (DatabaseClient)
-    │   │   │   └── XxxRepository.java
-    │   │   ├── entity/              # @Table classes mapped to DB rows
+    │   │   ├── repository/          # Firestore access only (Admin SDK, wrapped reactively)
+    │   │   │   ├── XxxRepository.java
+    │   │   │   └── support/                    # FirestoreConfig, FirestoreFactory, FirestoreReactive, FirestoreValues
+    │   │   ├── entity/              # plain classes mapped to Firestore documents by the repository
     │   │   │   ├── Xxx.java
     │   │   │   └── XxxStatus.java              # enums
     │   │   ├── dto/
@@ -55,20 +57,26 @@ Base package: **`com.shopmcp.<service>`**, e.g. `com.shopmcp.user`, `com.shopmcp
     │   │   ├── client/              # WebClient clients to other services / external APIs
     │   │   │   ├── ProductClient.java
     │   │   │   └── dto/                        # DTOs of the remote API (do NOT reuse remote service classes)
-    │   │   ├── exception/           # Service‑specific exceptions (extend common ShopException)
-    │   │   ├── security/            # SecurityConfig (rules per path), current‑user helper
+    │   │   ├── exception/           # ShopException, ErrorCode, GlobalExceptionHandler + service‑specific exceptions
+    │   │   ├── security/            # SecurityConfig (permit-all), GatewayUserFilter (X-User-* headers → CurrentUser)
+    │   │   ├── validation/              # custom constraint annotations, validators, shared patterns and limits
+    │   │   ├── web/                     # correlation id filter, PageQuery, SortQuery
+    │   │   ├── util/                    # Ids, Money, SearchTokens
     │   │   ├── scheduler/           # @Scheduled jobs (only where needed, e.g. order expiry)
-    │   │   └── config/              # WebClient, Resilience4j, OpenAPI, properties records
+    │   │   └── config/              # WebSupportConfig, OpenAPI, properties records
     │   └── resources/
-    │       ├── application.yml
-    │       ├── application-local.yml
-    │       └── db/migration/        # Flyway: V1__init.sql, V2__..., R__seed.sql
-    └── test/java/com/shopmcp/<service>/
-        ├── controller/              # @WebFluxTest
-        ├── service/                 # unit tests with StepVerifier
-        ├── repository/              # Testcontainers
-        └── client/                  # WireMock
+    │       ├── application.yml      # literal values, no ${VAR:default} placeholders; may hold secrets (not git-ignored)
+    │       └── firestore.indexes.json # composite indexes, deployed with the Firebase CLI
+    └── test/
+        ├── resources/config/application.yml   # where needed: overrides secrets with test values
+        └── java/com/shopmcp/<service>/
+            ├── controller/          # @WebFluxTest
+            ├── service/             # unit tests with StepVerifier
+            ├── repository/          # against the Firestore emulator
+            └── client/              # WireMock
 ```
+
+Each `application.yml` holds the real configuration as literal values (project ids, URLs, and for some modules secrets such as the Firebase Web API key, the Google client secret, the GitHub token or the email‑link signing key). Git does **not** ignore these files: do not commit them with real secrets; move the secrets out (environment variables, a secret store) before committing. Tests never use them: `src/test/resources/config/application.yml` overrides the secrets with test values. Overrides use Spring's relaxed binding of the property path ([14-deployment](../14-deployment/01-local-setup.md)).
 
 ### Layer rules
 
@@ -89,28 +97,28 @@ Base package: **`com.shopmcp.<service>`**, e.g. `com.shopmcp.user`, `com.shopmcp
 - Never `return null`. Use `Mono.empty()` or `Mono.error(...)`.
 - Map an empty result to a not‑found error at the service layer: `.switchIfEmpty(Mono.error(new ProductNotFoundException(id)))`.
 
-## 3. `shopmcp-common` library
+## 3. Support code inside each service
 
-```
-shopmcp-common/src/main/java/com/shopmcp/common/
-├── error/
-│   ├── ShopException.java             # base: code + HttpStatus + message
-│   ├── ErrorCode.java                 # common codes (VALIDATION_FAILED, FORBIDDEN, ...)
-│   └── GlobalExceptionHandler.java    # → RFC 9457 ProblemDetail (auto‑configured)
-├── security/
-│   ├── CurrentUser.java               # record(userId, email, roles, permissions) built from the JWT
-│   ├── CurrentUserResolver.java       # Mono<CurrentUser> from ReactiveSecurityContextHolder
-│   ├── JwtRoleConverter.java          # "roles" → ROLE_*, "permissions" → permission authorities
-│   ├── Permission.java                # permission catalog enum (users:read, orders:manage, …)
-│   ├── ToolAccessRules.java           # MCP tool name → required role/permission (shared by mcp-server + chat client)
-│   └── InternalTokenFilter.java       # validates X-Internal-Token on /internal/**
-├── web/
-│   ├── CorrelationIdFilter.java       # read/generate X-Correlation-Id, put in Reactor Context + MDC
-│   └── PageResponse.java              # generic paginated response record
-├── client/
-│   └── InternalWebClientConfig.java   # @LoadBalanced builder + internal headers + timeouts
-└── autoconfigure/                     # Spring Boot auto‑configuration so services just add the dependency
-```
+Each service holds its own copy of the classes below, only the ones it uses, in the package that matches the layer rules:
+
+| Package | Classes |
+|---|---|
+| `exception/` | `ShopException`, `ErrorCode`, `ValidationException`, `FieldViolation`, `RetryableShopException`, `DownstreamUnavailableException`, `DownstreamTimeoutException`, `ProblemDetailFactory`, `ProblemDetailWriter`, `ProblemProperties`, `GlobalExceptionHandler` (RFC 9457 ProblemDetail) |
+| `security/` | `SecurityConfig` (permit‑all; no method security), `SecuritySupportConfig`, `ShopSecurity` (`stateless`: no token decoder), `GatewayUserFilter` (`X-User-*` headers → `CurrentUser`), `GatewayAuthentication` (`ROLE_<role>` authorities), `UserHeaders`, `CurrentUser`, `CurrentUserResolver` (`currentUser()` → `401` when a user is required but missing), `Permission`, `SystemRole`, the two ProblemDetail handlers |
+| `client/` | `InternalClientConfig`, `InternalWebClientFactory`, `DownstreamGuard`, `RetryPolicy` |
+| `web/` | `CorrelationId`, `CorrelationIdFilter`, `CorrelationContextPropagation`, `PageQuery`, `SortQuery` |
+| `dto/response/` | `PageResponse<T>` |
+| `repository/support/` | `FirestoreConfig`, `FirestoreFactory`, `FirebaseCredentials`, `FirestoreReactive`, `FirestoreValues` |
+| `config/` | `WebSupportConfig`, `FirebaseProperties` |
+| `util/` | `Ids`, `Money`, `SearchTokens` |
+
+**api-gateway** has no business layers. Its packages: `config/` (`SecurityConfig`, `RouteConfig`, `GatewayProperties`, `ApiDocsRoutes`, `CircuitBreakerConfiguration`, `WebSupportConfig`), **`access/`** (`AccessProperties`, `AccessPolicy`, `AccessRuleAuthorizationManager`, `CompiledRule`, `AccessLevel`, `PermissionScope`: the rule table bound from `shopmcp.gateway.access`), `filter/` (`InternalPathBlockingFilter`, `StripInternalHeadersFilter`, `ForwardedUserFilter`, `AccessLogGlobalFilter`), `ratelimit/`, `security/` (`FirebaseJwtDecoders`, `JwtRoleConverter`, `ShopClaims`, `ShopSecurity`, `InternalHeaders`, ProblemDetail handlers), `web/`, `exception/`, `controller/` (`FallbackController`).
+
+The copies are plain `@Configuration` classes found by component scanning (no auto‑configuration). A `@WebFluxTest` imports the ones it needs, e.g. `@Import({WebSupportConfig.class, SecuritySupportConfig.class, InternalClientConfig.class, SecurityConfig.class})`.
+
+A change that must apply everywhere, such as a new error code, is made in every service that has the class. A new permission or access rule is made in the gateway's `application.yml` (see [07 §8](../01-cross-cutting/07-roles-and-permissions.md#8-adding-a-permission-role-or-rule)), plus the `Permission` enum of the services that scope data by it. Every service has the same tests for its copies (`GlobalExceptionHandlerTest`, `GatewayUserFilterTest`, `DownstreamGuardTest`, …).
+
+DTOs are records: everything in `dto/` is a `record` (or an `enum` used by one). Validators, constraint annotations and constant holders live in `validation/`.
 
 ## 4. Naming conventions
 
@@ -123,6 +131,6 @@ shopmcp-common/src/main/java/com/shopmcp/common/
 | Response DTO | `<Thing>Response` / `<Thing>SummaryResponse` | `ProductResponse`, `UserSummaryResponse` |
 | Client DTO | `<Thing>Dto` inside `client/dto` | `ProductSnapshotDto` |
 | Exception | `<Thing><Problem>Exception` | `ProductNotFoundException` |
-| Controller | `<Thing>Controller`, `Admin<Thing>Controller`, `Internal<Thing>Controller` | `AdminUserController` |
+| Controller | `<Thing>Controller`, `Vendor<Thing>Controller`, `Internal<Thing>Controller`; staff actions on the same base path may be split into `<Thing>ManagementController` / `<Thing>ModerationController` | `UserManagementController` (`/api/users`) |
 | Reactive method | verb describing the result (no `Mono` in the name) | `findById`, `placeOrder` |
 | Config properties | records with `@ConfigurationProperties("shopmcp.<area>")` | `GithubStorageProperties` |

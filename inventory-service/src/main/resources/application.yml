@@ -1,0 +1,46 @@
+server:
+  port: 8084
+  address: 127.0.0.1
+
+spring:
+  application:
+    name: inventory-service
+  jackson:
+    default-property-inclusion: non_null
+
+shopmcp:
+  firebase:
+    project-id: inventory-service-e95ae
+    credentials-path: secrets/inventory-service.json
+  services:
+    vendor-service: http://localhost:8082
+    notification-service: http://localhost:8088
+  inventory:
+    max-stock-per-product: 1000000
+    default-low-stock-threshold: 5
+    reservation:
+      default-ttl-minutes: 15
+    expiry:
+      enabled: true
+      fixed-delay: 60s
+      initial-delay: 30s
+      grace-period: 5m
+      batch-size: 100
+    vendor-cache:
+      ttl: 60s
+      max-size: 10000
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,prometheus
+  endpoint:
+    health:
+      probes:
+        enabled: true
+
+springdoc:
+  paths-to-exclude: /internal/**
+  swagger-ui:
+    path: /swagger-ui.html

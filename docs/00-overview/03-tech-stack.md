@@ -18,7 +18,7 @@
 | Reactive DB access | `spring-boot-starter-data-r2dbc` + **`io.asyncer:r2dbc-mysql`** | All services with a DB |
 | Schema migration | **Flyway** (`flyway-core` + `flyway-mysql`) + `mysql-connector-j` (JDBC, used **only** by Flyway at startup) | All services with a DB |
 | Validation | `spring-boot-starter-validation` (Jakarta Bean Validation) | All |
-| Security | `spring-boot-starter-security` + `spring-boot-starter-oauth2-resource-server` (reactive) | All except discovery |
+| Security | `spring-boot-starter-security` (reactive) in every service; `spring-boot-starter-oauth2-resource-server` **only in the api-gateway** (services validate no token) | All except discovery |
 | JWT signing | Spring Security `NimbusJwtEncoder` (RS256) | user-service |
 | Service discovery | `spring-cloud-starter-netflix-eureka-server` / `-client` | discovery / all |
 | Gateway | `spring-cloud-starter-gateway` (reactive, **server-webflux** variant) | api-gateway |

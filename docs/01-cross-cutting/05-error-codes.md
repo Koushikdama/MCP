@@ -3,13 +3,13 @@
 Stable codes, the contract between services, clients and MCP tools. `type` URI = `https://shopmcp.dev/errors/<code in lower-kebab-case>`.
 **Adding a code:** add it here first, then use it in code. **Never rename or reuse** a code.
 
-## Common (`shopmcp-common` → `ErrorCode`)
+## Common (each service's `exception/ErrorCode`)
 | Code | HTTP | When |
 |---|---|---|
 | `VALIDATION_FAILED` | 400 | Bean Validation failure (`errors[]` populated) |
 | `MALFORMED_REQUEST` | 400 | Unreadable JSON, wrong type, missing body |
-| `UNAUTHORIZED` | 401 | Missing or invalid token |
-| `TOKEN_EXPIRED` | 401 | JWT `exp` passed |
+| `UNAUTHORIZED` | 401 | Missing or invalid token at the gateway; in a service, no `X-User-Id` from the gateway on an endpoint that needs a user |
+| `TOKEN_EXPIRED` | 401 | JWT `exp` passed. **Gateway only**: services validate no token |
 | `FORBIDDEN` | 403 | Role not allowed |
 | `RESOURCE_NOT_FOUND` | 404 | Unknown route |
 | `METHOD_NOT_ALLOWED` | 405 | Wrong HTTP method |
@@ -20,19 +20,34 @@ Stable codes, the contract between services, clients and MCP tools. `type` URI =
 | `INTERNAL_ERROR` | 500 | Unexpected exception (details logged, not returned) |
 | `DOWNSTREAM_UNAVAILABLE` | 503 | Called service is down or its circuit is open |
 | `DOWNSTREAM_TIMEOUT` | 504 | Called service timed out |
-| `INVALID_INTERNAL_TOKEN` | 401 | `/internal/**` without a valid `X-Internal-Token` |
+
+## api-gateway (auth endpoints `/api/auth/*`)
+| Code | HTTP | When |
+|---|---|---|
+| `TOKEN_REVOKED` | 401 | **Any request with a bearer token**, public routes included. The signature and `exp` are valid, but the gateway's revocation check (`SessionGuard`) found the account disabled in Firebase, the token's `auth_time` (else `iat`) earlier than the user's `tokensValidAfter` (logout or another refresh‑token revocation), or no such user (user-service `404 USER_NOT_FOUND`, or no `sub`). Detail "The access token was revoked. Sign in again." The client must sign in again; refreshing does not help. Only the gateway returns it; services do not repeat the check. If user-service cannot be asked, the token is accepted instead |
+| `INVALID_CREDENTIALS` | 401 | Signin: Firebase rejected the email or password (`INVALID_LOGIN_CREDENTIALS`, `EMAIL_NOT_FOUND`, `INVALID_PASSWORD`, `INVALID_EMAIL`, `MISSING_PASSWORD`), or user-service answered `404 USER_NOT_FOUND` for the Firebase account. Same response for every case |
+| `INVALID_REFRESH_TOKEN` | 401 | Refresh: Firebase rejected the refresh token (`TOKEN_EXPIRED`, `INVALID_REFRESH_TOKEN`, `USER_NOT_FOUND`, `INVALID_GRANT_TYPE`, `MISSING_REFRESH_TOKEN`; revoked tokens show as `TOKEN_EXPIRED`), or user-service answered `404 USER_NOT_FOUND` |
+| `ACCOUNT_DISABLED` | 403 | Firebase `USER_DISABLED`. user-service's own `403 ACCOUNT_DISABLED` from `/internal/auth/sessions` is passed through with the same code |
+| `ACCOUNT_LOCKED` | 423 | Firebase `TOO_MANY_ATTEMPTS_TRY_LATER` (Firebase's throttling; no custom counter) |
+| `IDENTITY_PROVIDER_ERROR` | 502 | Any other Firebase `4xx` on sign‑in or refresh, e.g. a missing or invalid `shopmcp.gateway.firebase-auth.api-key` |
+| `VERIFICATION_LINK_INVALID` | 400 | Internal to `GET /oauth2/email-action`: Firebase rejected the action code (used, unknown, malformed). Shown as the "Link not valid" page, never returned as JSON |
+| `VERIFICATION_LINK_EXPIRED` | 400 | Internal to `GET /oauth2/email-action`: Firebase `EXPIRED_OOB_CODE`. Shown as the `410` expired‑link page, never returned as JSON |
+
+- user-service ProblemDetails from `/internal/auth/accounts` and `/internal/auth/sessions` (`EMAIL_ALREADY_EXISTS`, `WEAK_PASSWORD`, `VALIDATION_FAILED`, `ACCOUNT_DISABLED`) reach the client unchanged. A `401` or `5xx` from user-service becomes `503 DOWNSTREAM_UNAVAILABLE`; Firebase or user-service unreachable → `503 DOWNSTREAM_UNAVAILABLE`, too slow → `504 DOWNSTREAM_TIMEOUT`.
+- **OAuth2 endpoints** (`/oauth2/token`) do not use these codes. They answer with RFC 6749 errors `{ "error", "error_description" }`: `invalid_request`, `invalid_client` (401), `invalid_grant`, `unsupported_grant_type`, `temporarily_unavailable` (503). `/oauth2/authorize` redirects with `error=invalid_request`, `unsupported_response_type` or `access_denied`, or shows an HTML error page when the client or redirect URI is unknown. See [api-gateway endpoints §3](../03-api-gateway/03-api-endpoints.md#3-oauth2-authorization-code--pkce).
 
 ## user-service
 | Code | HTTP | When |
 |---|---|---|
-| `EMAIL_ALREADY_EXISTS` | 409 | Signup with a registered email |
-| `INVALID_CREDENTIALS` | 401 | Wrong email or password (same response for both) |
-| `ACCOUNT_DISABLED` | 403 | Signin/refresh by a disabled user |
-| `ACCOUNT_LOCKED` | 423 | 5 failed signins. Locked for 15 minutes |
-| `INVALID_REFRESH_TOKEN` | 401 | Unknown, expired, revoked or reused refresh token |
+| `EMAIL_ALREADY_EXISTS` | 409 | Signup with a registered email (`POST /internal/auth/accounts`, passed through by the gateway) |
+| `INVALID_CREDENTIALS` | 401 | Original design: wrong email or password on signin. In this build signin is the gateway's (above); user-service uses it only internally while checking the current password, which surfaces as `CURRENT_PASSWORD_INCORRECT` |
+| `ACCOUNT_DISABLED` | 403 | Session check (`POST /internal/auth/sessions`) for a disabled user, on signin, refresh and the OAuth2 flow |
+| `EMAIL_NOT_VERIFIED` | 403 | Password sign-in session (`POST /internal/auth/sessions` with `signIn: true`) while the Firebase email is not verified yet (refresh is not checked), or `POST /internal/auth/federated-sessions` with `emailVerified: false`. Title "Email not verified", detail "Verify your email address before signing in. Check your inbox for the verification link." |
+| `ACCOUNT_LOCKED` | 423 | Original design: 5 failed signins, locked for 15 minutes. In this build returned by the gateway on signin (Firebase throttling), and by user-service on change password when Firebase throttles the current‑password check |
+| `INVALID_REFRESH_TOKEN` | 401 | Original design: unknown, expired, revoked or reused refresh token. In this build returned by the gateway |
 | `WEAK_PASSWORD` | 400 | Password policy not met |
 | `CURRENT_PASSWORD_INCORRECT` | 400 | Change password with the wrong current password |
-| `USER_NOT_FOUND` | 404 | Unknown user id |
+| `USER_NOT_FOUND` | 404 | Unknown user id. From `GET /internal/auth/users/{userId}/session-status` the gateway turns it into `401 TOKEN_REVOKED` |
 | `ADDRESS_NOT_FOUND` | 404 | Unknown address or not owned by the user |
 | `ADDRESS_LIMIT_REACHED` | 409 | More than 5 addresses |
 | `CANNOT_MODIFY_SELF` | 409 | Admin disables themselves or revokes their own ADMIN |
@@ -93,7 +108,7 @@ Stable codes, the contract between services, clients and MCP tools. `type` URI =
 | Code | HTTP | When |
 |---|---|---|
 | `ORDER_NOT_FOUND` | 404 | Unknown or not owned |
-| `ORDER_ITEM_NOT_FOUND` | 404 | Unknown item or not this vendor's |
+| `FULFILMENT_NOT_FOUND` | 404 | Unknown fulfilment, or one that belongs to another shop |
 | `INVALID_ORDER_STATE` | 409 | Action not allowed in the current status (e.g. pay a CONFIRMED order, cancel a SHIPPED one) |
 | `ORDER_EXPIRED` | 409 | Paying after the 15‑minute window |
 | `PAYMENT_DECLINED` | 402 | Payment-service returned `FAILED` (order → PAYMENT_FAILED) |

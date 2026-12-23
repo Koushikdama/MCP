@@ -8,7 +8,7 @@ docs/01-cross-cutting/03-inter-service-communication.md §5.
 
 notification-service:
 - Flyway from its ER doc. Public endpoints (list, unread-count, mark read, read-all) with ownership by JWT sub.
-- POST /internal/v1/notifications returns 202 immediately, then resolves recipients (USER / VENDOR via vendor-service
+- POST /internal/notifications returns 202 immediately, then resolves recipients (USER / VENDOR via vendor-service
   batch / ADMINS via user-service) and writes in-app rows; EMAIL channel goes through the EmailSender interface with the
   MockEmailSender implementation (masked log + email_logs row). Errors in the detached chain are logged, never thrown.
 - Scheduled cleanup jobs from the README.

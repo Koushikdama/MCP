@@ -17,16 +17,16 @@ The chat assistant uses the **Model Context Protocol (MCP)**. Shop capabilities 
 | Guest | — (no token) | — | Browse categories and products, sign up, sign in |
 | Customer | `USER` | Signup (always `USER`) | Manage profile and addresses, cart, checkout, pay, view and cancel **own** orders, notifications, chat |
 | Vendor | `USER` + `VENDOR` | Apply via vendor‑service → admin approves | Everything a customer can, plus manage **own** products, images and stock, view and ship **own** order items |
-| Admin | `USER` + `ADMIN` | Seeded at startup or promoted by another admin | Everything: all permissions + **create custom roles and assign roles to users** |
+| Admin | `USER` + `ADMIN` | Seeded at startup or promoted by another admin | Every staff permission + **create custom roles and assign roles to users** (`roles:manage`) |
 | Staff (custom role) | `USER` + e.g. `SUPPORT_AGENT` | Admin creates the role and assigns it | Only the admin actions whose **permissions** the role holds (e.g. view orders but not cancel them) |
-| System | — (internal token) | Service‑to‑service | Internal calls between services (`/internal/**`) |
+| System | — (private network, no token) | Service‑to‑service | Internal calls between services (`/internal/**`), reachable only from the gateway and other services |
 
-Roles are **additive**. A vendor is still a user who can buy things. Admin endpoints check **permissions** (`orders:read`, `vendors:manage`, …). `ADMIN` holds all of them, and custom roles hold a subset. See [07-roles-and-permissions.md](../01-cross-cutting/07-roles-and-permissions.md).
+Roles are **additive**. A vendor is still a user who can buy things. There are no separate admin URLs: staff and customers call the same endpoints (`GET /api/orders`), and the **api-gateway's rule table** checks **permissions** (`orders:read`, `vendors:manage`, …) per endpoint. Services then scope the data (with `orders:read` every order, otherwise your own). `ADMIN` holds all staff permissions, and custom roles hold a subset. See [07-roles-and-permissions.md](../01-cross-cutting/07-roles-and-permissions.md).
 
 ## 3. Feature list
 
 ### 3.1 Identity (user‑service)
-- Sign up with email + password (BCrypt‑hashed), sign in, refresh token, sign out.
+- Sign up with email + password, sign in, refresh token, sign out. In this build these are served by the **api-gateway** (`/api/auth/*`), which also offers an OAuth2 authorization‑code + PKCE login (`/oauth2/*`) for ShopMCP's web and mobile apps; Firebase Authentication checks the password and issues the tokens.
 - Account lockout after 5 failed sign‑ins (15 minutes).
 - View and update profile, change password, manage up to 5 shipping addresses.
 - Admin: list and search users, view a user, enable/disable a user.
@@ -85,7 +85,7 @@ Roles are **additive**. A vendor is still a user who can buy things. Admin endpo
 | Web stack | Spring WebFlux (reactive), layered MVC‑style packages | — |
 | Database | **MySQL 8.4** via **R2DBC**, one database per service | Migrate a service to PostgreSQL/MongoDB by replacing its repository layer |
 | Service‑to‑service | **Synchronous WebClient** (no Kafka) | Kafka for events (outbox pattern) |
-| Auth | Email/password signup and signin, JWT (RS256) issued by user‑service | OAuth2/OIDC (Keycloak or Auth0). JWKS‑based validation makes this a config swap |
+| Auth | Email/password signup and signin, JWT (RS256) issued by user‑service. **Built:** signup, signin and OAuth2 + PKCE served by the api-gateway; Firebase Auth issues the ID tokens; user-service creates accounts and sets claims | External OAuth2/OIDC IdP (Keycloak or Auth0), social login. JWKS‑based validation makes this a config swap |
 | Images | GitHub repo via Contents API | S3 / Cloudinary (only the `ImageStorageClient` implementation changes) |
 | Payments | Mock | Razorpay / Stripe |
 | Email | Logged only | SMTP / SES |
@@ -103,4 +103,4 @@ Vendor payouts and settlements, product reviews, coupons, multi‑currency (ever
 | Reservation | Stock temporarily held for an unpaid order |
 | Orchestration | One service (order‑service) drives a multi‑step process and runs compensations on failure |
 | BOLA | Broken Object Level Authorization: accessing someone else's resource by changing an ID. Prevented by ownership checks on every endpoint |
-| Internal endpoint | `/internal/v1/**`, called only by other services and never routed by the gateway |
+| Internal endpoint | `/internal/**`, called only by other services and never routed by the gateway |

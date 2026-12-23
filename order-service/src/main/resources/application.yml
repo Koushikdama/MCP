@@ -1,0 +1,61 @@
+server:
+  port: 8086
+  address: 127.0.0.1
+
+spring:
+  application:
+    name: order-service
+  jackson:
+    default-property-inclusion: non_null
+
+shopmcp:
+  firebase:
+    project-id: order-service-d4b01
+    credentials-path: secrets/order-service.json
+  services:
+    cart-service: http://localhost:8085
+    user-service: http://localhost:8081
+    product-service: http://localhost:8083
+    inventory-service: http://localhost:8084
+    payment-service: http://localhost:8087
+    notification-service: http://localhost:8088
+    vendor-service: http://localhost:8082
+  scheduling:
+    enabled: true
+  order:
+    payment-window: 15m
+    payment-lock-lease: 30s
+    reservation-ttl-minutes: 15
+    shipping:
+      free-threshold: 499.00
+      fee: 49.00
+    expiry-job:
+      fixed-delay: 60s
+      initial-delay: 30s
+      batch-size: 100
+      concurrency: 4
+    idempotency:
+      ttl: 24h
+      stale-claim-after: 2m
+      cleanup-cron: "0 0 * * * *"
+      cleanup-batch-size: 1000
+  clients:
+    default-timeout: 2s
+    payment-timeout: 5s
+    vendor-cache-ttl: 60s
+    vendor-cache-size: 10000
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,prometheus
+  endpoint:
+    health:
+      probes:
+        enabled: true
+
+springdoc:
+  paths-to-exclude: /internal/**
+  swagger-ui:
+    path: /swagger-ui.html

@@ -2,7 +2,7 @@
 
 ## 1. Purpose
 
-payment-service owns **payments and refunds**. order-service asks it to charge an order (card token or UPI id) and, when a confirmed order is cancelled, to refund it. In this phase the money movement is simulated by a `MockPaymentProvider` behind a `PaymentProvider` interface, so a real gateway (Razorpay, Stripe) can replace it later without touching controllers, services or the schema. Customers and admins can read payment history through the gateway.
+payment-service owns **payments and refunds**. order-service asks it to charge an order (card token or UPI id) and, when a confirmed order is cancelled, to refund it. In this phase the money movement is simulated by a `MockPaymentProvider` behind a `PaymentProvider` interface, so a real gateway (Razorpay, Stripe) can replace it later without touching controllers, services or the schema. Customers and staff can read payment history through the gateway.
 
 ## 2. Responsibilities
 
@@ -11,7 +11,7 @@ payment-service owns **payments and refunds**. order-service asks it to charge a
 - **Idempotency by key**: one payment row per `idempotencyKey`. A repeated call with the same key replays the original result and never charges twice.
 - Full refunds of succeeded payments, recorded append‑only in `refunds`, with the payment moved to `REFUNDED`.
 - Validation and **safe storage of instrument details**: only card brand + last 4 digits and a masked UPI id are stored. Card tokens are never stored or logged.
-- Read APIs: a customer's own payments (by order or by id) and the admin payment ledger with filters (requires `payments:read`).
+- Read APIs on one resource, `/api/payments`: with `payments:read` the full payment ledger with filters and any payment by id; otherwise the caller's own payments (by order or by id).
 - The `PaymentMethod` and `PaymentStatus` shared enums.
 
 **Not responsible for**
@@ -30,9 +30,9 @@ payment-service owns **payments and refunds**. order-service asks it to charge a
 | Port | `8087` |
 | Database | `payment_db` (MySQL 8.4, user `payment_svc`) |
 | Base package | `com.shopmcp.payment` |
-| Eureka name | `payment-service` (order-service calls `lb://payment-service`) |
-| Gateway prefixes | `/api/v1/payments/**`, `/api/v1/admin/payments/**` |
-| Internal prefix | `/internal/v1/payments/**` (blocked by the gateway) |
+| Application name | `payment-service` (order-service calls `shopmcp.services.payment-service`, locally `http://localhost:8087`) |
+| Gateway prefixes | `/api/payments/**` (gateway rule `payments-read`) |
+| Internal prefix | `/internal/payments/**` (blocked by the gateway) |
 | Owned enums | `PaymentMethod` = `CARD`, `UPI` · `PaymentStatus` = `SUCCEEDED`, `FAILED`, `REFUNDED` |
 | Provider | `MockPaymentProvider` (default, `shopmcp.payment.provider=mock`) |
 | Currency | `INR` only |
@@ -47,78 +47,60 @@ payment-service owns **payments and refunds**. order-service asks it to charge a
 
 | Caller | Endpoint | Why |
 |---|---|---|
-| order-service | `POST /internal/v1/payments` | `POST /api/v1/orders/{orderId}/pay`. Key = `"pay:" + orderId + ":" + clientIdempotencyKey` (77 chars). 5 s timeout, **no automatic retry** |
-| order-service | `POST /internal/v1/payments/{paymentId}/refunds` | Cancelling a `CONFIRMED` order. Key = `"refund:" + orderId` |
-| mcp-server | `GET /api/v1/payments…` through the gateway with the user's JWT | Chat tools such as "show my payment for order ORD‑20261014‑7KQ2M9" |
-| Clients / admins | Public and admin read endpoints through the gateway | Payment history, admin ledger (callers holding `payments:read`: system `ADMIN` or a custom role) |
+| order-service | `POST /internal/payments` | `POST /api/orders/{orderId}/pay`. Key = `"pay:" + orderId + ":" + clientIdempotencyKey` (77 chars). 5 s timeout, **no automatic retry** |
+| order-service | `POST /internal/payments/{paymentId}/refunds` | Cancelling a `CONFIRMED` order. Key = `"refund:" + orderId` |
+| mcp-server | `GET /api/payments…` through the gateway with the user's token (the gateway forwards the caller as `X-User-*` headers) | Chat tools such as "show my payment for order ORD‑20261014‑7KQ2M9" |
+| Clients / staff | `GET /api/payments`, `GET /api/payments/{paymentId}` through the gateway | Own payment history (`payments:read:own`), or the full ledger (`payments:read`: system `ADMIN` or a custom role holding it) |
 
 > order-service does not auto‑retry payment calls, even though [03 §3](../01-cross-cutting/03-inter-service-communication.md#3-resilience-rules) would allow it for calls that are idempotent by key. Its 5 s budget leaves no room for a retry inside the customer's request. When the customer retries `POST /orders/{id}/pay` with the same `Idempotency-Key`, order-service builds the same internal key and this service replays the stored result.
 
 ## 5. Configuration
 
+`application.yml` holds literal values only (no `${VAR:default}` placeholders). Any key can be overridden with Spring's relaxed binding of its property path (upper case, `.` → `_`, `-` dropped), e.g. `SERVER_ADDRESS`, `SHOPMCP_FIREBASE_EMULATORHOST`, `SHOPMCP_PAYMENT_PROVIDER`. There are no security properties: payment-service validates no token and checks no internal token (see §7 rule 17).
+
 ```yaml
 server:
   port: 8087
+  address: 127.0.0.1
   shutdown: graceful
 
 spring:
   application:
     name: payment-service
-  r2dbc:
-    url: r2dbc:mysql://${DB_HOST:localhost}:3306/payment_db?serverZoneId=UTC
-    username: ${DB_USER:payment_svc}
-    password: ${DB_PASSWORD:payment_pwd}
-    pool:
-      initial-size: 5
-      max-size: 20
-      max-idle-time: 30m
-      validation-query: SELECT 1
-  flyway:
-    url: jdbc:mysql://${DB_HOST:localhost}:3306/payment_db
-    user: ${DB_USER:payment_svc}
-    password: ${DB_PASSWORD:payment_pwd}
-    locations: classpath:db/migration
   jackson:
     default-property-inclusion: non_null
-  security:
-    oauth2:
-      resourceserver:
-        jwt:
-          jwk-set-uri: ${AUTH_JWKS_URI:http://localhost:8081/.well-known/jwks.json}
-
-eureka:
-  client:
-    service-url:
-      defaultZone: ${EUREKA_URL:http://localhost:8761/eureka}
 
 shopmcp:
-  security:
-    issuer: shopmcp-auth
-    audience: shopmcp-api
-    internal-token: ${INTERNAL_TOKEN:change-me-local-only}
+  firebase:
+    project-id: <payment-service Firebase project id>
+    credentials-path: secrets/payment-service.json
   payment:
-    provider: ${PAYMENT_PROVIDER:mock}            # selects the PaymentProvider bean
+    provider: mock            # selects the PaymentProvider bean
     mock:
-      latency: ${PAYMENT_MOCK_LATENCY:300ms}      # simulated provider round trip
-      slow-latency: ${PAYMENT_MOCK_SLOW_LATENCY:6s}  # tok_slow, > order-service's 5 s timeout
+      latency: 300ms          # simulated provider round trip
+      slow-latency: 6s        # tok_slow, > order-service's 5 s timeout
 
 management:
   endpoints.web.exposure.include: health,info,prometheus
   endpoint.health.probes.enabled: true
+
+springdoc:
+  paths-to-exclude: /internal/**
+  swagger-ui.path: /swagger-ui.html
 ```
 
-| Env variable | Default | Description |
+| Property (env override) | Default | Description |
 |---|---|---|
-| `DB_HOST` | `localhost` | MySQL host |
-| `DB_USER` | `payment_svc` | DB user, granted only on `payment_db` |
-| `DB_PASSWORD` | `payment_pwd` | DB password (local only; inject a secret elsewhere) |
-| `AUTH_JWKS_URI` | `http://localhost:8081/.well-known/jwks.json` | JWKS URL of user-service (a real URL, not `lb://`) |
-| `EUREKA_URL` | `http://localhost:8761/eureka` | Eureka server |
-| `INTERNAL_TOKEN` | `change-me-local-only` | Shared secret checked on `/internal/**` |
-| `PAYMENT_PROVIDER` | `mock` | `mock` activates `MockPaymentProvider`. Future values: `razorpay`, `stripe` |
-| `PAYMENT_MOCK_LATENCY` | `300ms` | Delay of every mock charge and refund |
-| `PAYMENT_MOCK_SLOW_LATENCY` | `6s` | Delay for `tok_slow`. Keep it above order-service's 5 s payment timeout |
-| `SPRING_PROFILES_ACTIVE` | `local` | `local` = console logs + seed data. Others = JSON logs |
+| `server.port` (`SERVER_PORT`) | `8087` | HTTP port |
+| `server.address` (`SERVER_ADDRESS`) | `127.0.0.1` | Bind address. Only the same machine (gateway, order-service) can reach the service, which is what protects `/internal/**`. In a container / Kubernetes deployment set `0.0.0.0` inside the private network and expose only the gateway |
+| `shopmcp.firebase.project-id` (`SHOPMCP_FIREBASE_PROJECTID`) | the service's own project | Firebase / Firestore project of payment-service |
+| `shopmcp.firebase.credentials-path` (`SHOPMCP_FIREBASE_CREDENTIALSPATH`) | `secrets/payment-service.json` | Service-account JSON (kept out of git). Not read when an emulator is used |
+| `shopmcp.firebase.emulator-host` (`SHOPMCP_FIREBASE_EMULATORHOST`) | unset | `host:port` of a Firestore emulator. Not in `application.yml`; unset = real Firestore |
+| `shopmcp.firebase.database-id` (`SHOPMCP_FIREBASE_DATABASEID`) | `(default)` | Firestore database id |
+| `shopmcp.payment.provider` (`SHOPMCP_PAYMENT_PROVIDER`) | `mock` | `mock` activates `MockPaymentProvider`. Future values: `razorpay`, `stripe` |
+| `shopmcp.payment.mock.latency` (`SHOPMCP_PAYMENT_MOCK_LATENCY`) | `300ms` | Delay of every mock charge and refund |
+| `shopmcp.payment.mock.slow-latency` (`SHOPMCP_PAYMENT_MOCK_SLOWLATENCY`) | `6s` | Delay for `tok_slow`. Keep it above order-service's 5 s payment timeout |
+| `SPRING_PROFILES_ACTIVE` | — | Standard Spring profile switch |
 
 `PaymentProperties` binds `shopmcp.payment`:
 
@@ -139,13 +121,12 @@ public record PaymentProperties(
 payment-service/src/main/java/com/shopmcp/payment/
 ├── PaymentServiceApplication.java
 ├── controller/
-│   ├── PaymentController.java             # /api/v1/payments (own payments: by order, by id)
-│   ├── AdminPaymentController.java        # /api/v1/admin/payments (ledger, filters, paging)
-│   └── InternalPaymentController.java     # /internal/v1/payments (charge, refund)
+│   ├── PaymentController.java             # /api/payments (list, by id; payments:read → all, else own)
+│   └── InternalPaymentController.java     # /internal/payments (charge, refund)
 ├── service/
 │   ├── PaymentService.java                # charge: validate → idempotency → provider → insert
 │   ├── RefundService.java                 # refund: idempotency → rules → provider → TX(insert refund + update payment)
-│   ├── PaymentQueryService.java           # public + admin reads, assembles refunds
+│   ├── PaymentQueryService.java           # own and ledger reads, assembles refunds
 │   ├── PaymentDetailsValidator.java       # CARD needs a valid cardToken, UPI a valid upiId
 │   ├── UpiMasker.java                     # asha.rao@okicici → as****@okicici
 │   ├── PaymentMetrics.java                # Micrometer counters
@@ -153,7 +134,7 @@ payment-service/src/main/java/com/shopmcp/payment/
 ├── repository/
 │   ├── PaymentRepository.java             # R2dbcRepository<Payment, String> + derived queries
 │   ├── RefundRepository.java              # R2dbcRepository<Refund, String>
-│   ├── PaymentQueryRepository.java        # admin dynamic filters + paging (R2dbcEntityTemplate + Criteria)
+│   ├── PaymentQueryRepository.java        # ledger dynamic filters + paging (payments:read view)
 │   ├── PaymentSearchCriteria.java         # record of optional filters passed to PaymentQueryRepository
 │   └── DbErrors.java                      # isDuplicateKey(Throwable): MySQL 1062 detection in one place
 ├── entity/
@@ -168,12 +149,11 @@ payment-service/src/main/java/com/shopmcp/payment/
 │   ├── request/
 │   │   ├── ChargePaymentRequest.java      # internal charge body (§5.6)
 │   │   ├── RefundPaymentRequest.java      # internal refund body (§5.6)
-│   │   ├── AdminPaymentSearchRequest.java # admin query params
+│   │   ├── PaymentSearchRequest.java      # GET /api/payments query params
 │   │   └── ValidationPatterns.java        # UUID, card token, UPI id regex constants
 │   └── response/
 │       ├── PaymentDto.java                # internal response, exact §5.6 shape
-│       ├── PaymentResponse.java           # customer view
-│       ├── AdminPaymentResponse.java      # admin view (+ userId)
+│       ├── PaymentResponse.java           # public view; userId only with payments:read
 │       └── RefundResponse.java
 ├── mapper/
 │   └── PaymentMapper.java
@@ -192,7 +172,12 @@ payment-service/src/main/java/com/shopmcp/payment/
 │   ├── InvalidPaymentDetailsException.java
 │   └── IdempotencyKeyReusedException.java # uses common code IDEMPOTENCY_KEY_REUSED
 ├── security/
-│   └── SecurityConfig.java
+│   ├── GatewayUserFilter.java             # X-User-* headers → CurrentUser + GatewayAuthentication (in the security chain)
+│   ├── GatewayHeaders.java                # X-User-Id, X-User-Email, X-User-Name, X-User-Roles, X-User-Permissions
+│   ├── GatewayAuthentication.java         # authorities ROLE_<role>
+│   ├── CurrentUser.java  CurrentUserResolver.java  Permission.java  SystemRole.java
+│   ├── SecurityConfig.java                # anyExchange().permitAll(), no method security
+│   └── ShopSecurity.java  SecuritySupportConfig.java  ProblemDetail* handlers
 └── config/
     ├── PaymentProperties.java             # @ConfigurationProperties("shopmcp.payment")
     ├── PersistenceConfig.java             # @EnableR2dbcAuditing, TransactionalOperator, Clock
@@ -219,9 +204,9 @@ payment-service/src/main/java/com/shopmcp/payment/
 12. **Refund idempotency.** `refunds.idempotency_key` is `UNIQUE`. Same key for the same payment → `200` with the current `PaymentDto`, no new refund. Same key for another payment → `422 IDEMPOTENCY_KEY_REUSED`.
 13. **One refund transaction.** Insert the `refunds` row and update the payment (`status`, `refunded_amount`, `refunded_at`, `version`) atomically. `@Version` turns a concurrent refund with a different key into `409 REFUND_NOT_ALLOWED`.
 14. **Refund rows are append‑only.** They are never updated or deleted, so `refunds` deliberately has **no `updated_at`** column (an exception to the "every table has `updated_at`" convention in [04 §3](../01-cross-cutting/04-database-strategy.md#3-schema-conventions)).
-15. **Ownership in the query.** Public reads filter by `user_id = JWT sub` in SQL (`findByIdAndUserId`, `findByOrderIdAndUserId…`). Someone else's payment → `404 PAYMENT_NOT_FOUND`; someone else's order → empty list.
-16. **Responses never contain** card tokens, full UPI ids or idempotency keys. `userId` only appears in the internal `PaymentDto` and the admin view.
-17. **The admin ledger is permission‑gated, not role‑gated.** `GET /api/v1/admin/payments` needs `payments:read` (`@PreAuthorize("hasAuthority('payments:read')")`). System `ADMIN` holds every permission; custom roles (e.g. `SUPPORT_AGENT`) may hold it. Missing permission → `403 FORBIDDEN`. See [07-roles-and-permissions.md](../01-cross-cutting/07-roles-and-permissions.md).
+15. **Ownership in the query.** Public reads filter by `user_id = X-User-Id` (the token `sub`, set by the gateway) in the query (`findByIdAndUserId`, `findByOrderIdAndUserId…`). Someone else's payment → `404 PAYMENT_NOT_FOUND`; someone else's order → empty page. Callers whose forwarded permissions include `payments:read` skip the ownership filter.
+16. **Responses never contain** card tokens, full UPI ids or idempotency keys. `userId` only appears in the internal `PaymentDto` and in `PaymentResponse` for callers with `payments:read`.
+17. **Access is checked at the gateway, scope in the service.** Gateway rule `payments-read` admits `GET /api/payments` and `GET /api/payments/*` for callers holding `payments:read` or `payments:read:own`; anyone else gets `403 FORBIDDEN` at the gateway. Payment-service validates no token: the gateway validates the Firebase ID token, runs the session check, strips client-sent `X-User-*` headers and sets `X-User-Id`, `X-User-Email`, `X-User-Name`, `X-User-Roles`, `X-User-Permissions`. `GatewayUserFilter` builds the `CurrentUser` from them; no `X-User-Id` → `401 UNAUTHORIZED`, and `X-User-Permissions` is ignored without `X-User-Id`. `/internal/**` needs no token: it is protected by the network (`server.address: 127.0.0.1`, or a private network where only the gateway is exposed). `payments:read` (system `ADMIN`, or a custom role such as `SUPPORT_AGENT`) → ledger view with filters, any payment by id, `userId` included. Otherwise → own view (`orderId` required on the list). No role or permission guards exist in the service itself. See [07-roles-and-permissions.md](../01-cross-cutting/07-roles-and-permissions.md).
 
 ## 8. Mock provider and developer test tokens
 
@@ -267,7 +252,7 @@ None. Payments have no expiry. Expiring unpaid orders is order-service's job.
 |---|---|
 | INFO logs | `Payment succeeded`, `Refund completed`, `Payment replayed` with `paymentId`, `orderId`, `userId`, `amount`, `method`, `providerReference` key‑values |
 | WARN logs | `Payment declined` with `failureCode` (expected but notable, per [06 §3](../01-cross-cutting/06-logging-observability.md#3-levels)), `Idempotency key reused with a different request`, `Refund rejected` (state or amount), optimistic‑lock conflict on refund |
-| Never logged | `cardToken` (not even masked), full `upiId` (only `upi_id_masked`), `X-Internal-Token`, JWT, idempotency keys at INFO (DEBUG only, local) |
+| Never logged | `cardToken` (not even masked), full `upiId` (only `upi_id_masked`), idempotency keys at INFO (DEBUG only, local). Payment-service never receives the bearer token |
 | Metrics | `payments_succeeded_total`, `payments_failed_total{failureCode}`, `refunds_total` (Micrometer names `payments.succeeded`, `payments.failed`, `refunds`, exported with `_total`). Incremented for **new** rows only, never for replays |
 | Health | `/actuator/health/readiness` includes the R2DBC connection |
 

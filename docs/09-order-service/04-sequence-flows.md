@@ -8,9 +8,10 @@ Participants used throughout:
 | `GW` | api-gateway :8080 |
 | `OS` | order-service :8086 |
 | `DB` | order_db |
+| `FS` | Firestore (orders and the `fulfilments` projection) |
 | `CS` / `US` / `PS` / `IS` / `PY` / `VS` / `NS` | cart / user / product / inventory / payment / vendor / notification services |
 
-`--)` = fire-and-forget call. Every internal call carries `X-Internal-Token`, `X-Correlation-Id` and `X-User-Id`.
+`--)` = fire-and-forget call. Every internal call carries `X-Correlation-Id` and, when order-service acts for a gateway user, `X-User-Id`; there is no internal token (`/internal/**` is reachable only from the same machine / private network). The gateway validates the token (signature, expiry, session check, rule table) and forwards the caller to order-service as `X-User-Id`, `X-User-Email`, `X-User-Name`, `X-User-Roles` and `X-User-Permissions` (the caller's effective permissions); order-service validates nothing, builds the caller in `GatewayUserFilter`, and uses the permissions only to choose the scope (own orders vs all orders, own shop's fulfilments vs every shop's), never to reject.
 
 ---
 
@@ -28,18 +29,18 @@ stateDiagram-v2
     PENDING_PAYMENT --> PAYMENT_FAILED : payment FAILED
     PAYMENT_FAILED --> CONFIRMED : retry payment SUCCEEDED
     PAYMENT_FAILED --> PAYMENT_FAILED : retry FAILED
-    PENDING_PAYMENT --> CANCELLED : user/admin cancel, 15-min timeout, or reservation expired during pay (refunded)
-    PAYMENT_FAILED --> CANCELLED : user/admin cancel or 15-min timeout (reservation released)
-    CONFIRMED --> PARTIALLY_SHIPPED : a vendor ships some items
+    PENDING_PAYMENT --> CANCELLED : owner/staff cancel, 15-min timeout, or reservation expired during pay (refunded)
+    PAYMENT_FAILED --> CANCELLED : owner/staff cancel or 15-min timeout (reservation released)
+    CONFIRMED --> PARTIALLY_SHIPPED : a shop ships some of its fulfilments
     CONFIRMED --> SHIPPED : all items shipped
     PARTIALLY_SHIPPED --> SHIPPED : remaining items shipped
-    CONFIRMED --> CANCELLED : user/admin cancel (refund + stock returned)
-    SHIPPED --> DELIVERED : admin marks delivered
+    CONFIRMED --> CANCELLED : owner/staff cancel (refund + stock returned)
+    SHIPPED --> DELIVERED : staff marks delivered
     DELIVERED --> [*]
     CANCELLED --> [*]
 ```
 
-| From \ action | pay ok | pay declined | cancel (user/admin) | expiry job | ship item | deliver |
+| From \ action | pay ok | pay declined | cancel (owner/staff) | expiry job | ship fulfilment | deliver |
 |---|---|---|---|---|---|---|
 | `PENDING_PAYMENT` | `CONFIRMED` | `PAYMENT_FAILED` | `CANCELLED` (release) | `CANCELLED` (release) | 409 | 409 |
 | `PAYMENT_FAILED` | `CONFIRMED` | `PAYMENT_FAILED` | `CANCELLED` (release) | `CANCELLED` (release) | 409 | 409 |
@@ -53,9 +54,9 @@ stateDiagram-v2
 ```mermaid
 stateDiagram-v2
     [*] --> PENDING : checkout
-    PENDING --> SHIPPED : vendor ships (carrier + tracking number)
+    PENDING --> SHIPPED : shop owner ships the fulfilment (carrier + tracking number)
     PENDING --> CANCELLED : order cancelled (any reason, before shipping)
-    SHIPPED --> DELIVERED : admin marks order delivered
+    SHIPPED --> DELIVERED : staff marks order delivered
     DELIVERED --> [*]
     CANCELLED --> [*]
     note right of PENDING
@@ -85,28 +86,28 @@ sequenceDiagram
     participant IS as inventory-service
     participant NS as notification-service
 
-    C->>GW: POST /api/v1/orders/checkout (Idempotency-Key K1, addressId)
-    GW->>OS: forward (JWT validated, X-Correlation-Id)
+    C->>GW: POST /api/orders/checkout (Idempotency-Key K1, addressId)
+    GW->>OS: forward (token validated by GW, X-User-Id, X-User-Permissions, X-Correlation-Id)
     OS->>DB: INSERT idempotency_records (userId, CHECKOUT, K1, hash, status NULL)
     DB-->>OS: inserted (claim acquired)
-    OS->>CS: GET /internal/v1/carts/{userId}
+    OS->>CS: GET /internal/carts/{userId}
     CS-->>OS: 200 CartDto (2 lines)
     par address lookup
-        OS->>US: GET /internal/v1/users/{userId}/addresses/{addressId}
+        OS->>US: GET /internal/users/{userId}/addresses/{addressId}
         US-->>OS: 200 AddressDto
     and product batch
-        OS->>PS: POST /internal/v1/products/batch {productIds}
+        OS->>PS: POST /internal/products/batch {productIds}
         PS-->>OS: 200 ProductSnapshotDto[] (all purchasable)
     end
     OS->>OS: price with CURRENT prices, subtotal 2647.00, shipping 0.00, total 2647.00
     OS->>OS: new orderId (UUID) + ORD-20261014-7KQ2M9
     OS->>DB: tx INSERT orders PENDING_PAYMENT + order_items + history
-    OS->>IS: POST /internal/v1/inventory/reservations {orderId, items, ttlMinutes 15}
+    OS->>IS: POST /internal/inventory/reservations {orderId, items, ttlMinutes 15}
     IS-->>OS: 201 ReservationDto (reservationId, expiresAt)
     OS->>DB: UPDATE orders SET reservation_id, expires_at
-    OS->>CS: DELETE /internal/v1/carts/{userId} (best effort)
+    OS->>CS: DELETE /internal/carts/{userId} (best effort)
     CS-->>OS: 204
-    OS--)NS: POST /internal/v1/notifications ORDER_PLACED
+    OS--)NS: POST /internal/notifications ORDER_PLACED
     OS->>DB: UPDATE idempotency_records SET response_status 201, body, resource_id
     OS-->>GW: 201 OrderResponse + Location
     GW-->>C: 201 PENDING_PAYMENT (pay before expiresAt)
@@ -132,7 +133,7 @@ sequenceDiagram
 
     C->>OS: POST /orders/checkout (Idempotency-Key K2, addressId)
     OS->>DB: claim idempotency (K2)
-    OS->>CS: GET /internal/v1/carts/{userId}
+    OS->>CS: GET /internal/carts/{userId}
     alt cart has no items
         CS-->>OS: 200 CartDto items []
         OS->>DB: DELETE claim (abandon)
@@ -172,7 +173,7 @@ sequenceDiagram
     participant IS as inventory-service
 
     Note over C,IS: steps 1-7 of the happy path done, order saved as PENDING_PAYMENT
-    OS->>IS: POST /internal/v1/inventory/reservations {orderId, items}
+    OS->>IS: POST /internal/inventory/reservations {orderId, items}
     IS-->>OS: 409 INSUFFICIENT_STOCK unavailableItems [flask requested 2 available 1]
     OS->>DB: tx UPDATE orders CANCELLED (OUT_OF_STOCK), items CANCELLED, history
     OS->>DB: DELETE idempotency claim
@@ -226,7 +227,7 @@ sequenceDiagram
     participant IS as inventory-service
 
     Note over OS,DB: order saved as PENDING_PAYMENT
-    OS->>IS: POST /internal/v1/inventory/reservations {orderId}
+    OS->>IS: POST /internal/inventory/reservations {orderId}
     IS--xOS: timeout after 2 s
     OS->>IS: retry once with the same orderId
     alt retry succeeds
@@ -267,10 +268,10 @@ sequenceDiagram
     OS->>OS: status PENDING_PAYMENT, now before expires_at
     OS->>DB: UPDATE orders SET payment_lock_until now+30s WHERE unlocked AND payable
     DB-->>OS: 1 row
-    OS->>PY: POST /internal/v1/payments {amount 2647.00, idempotencyKey pay:orderId:P1}
+    OS->>PY: POST /internal/payments {amount 2647.00, idempotencyKey pay:orderId:P1}
     PY-->>OS: 201 PaymentDto status SUCCEEDED
     OS->>DB: UPDATE orders SET payment_id, payment_status SUCCEEDED
-    OS->>IS: POST /internal/v1/inventory/reservations/{reservationId}/commit
+    OS->>IS: POST /internal/inventory/reservations/{reservationId}/commit
     IS-->>OS: 200 ReservationDto COMMITTED
     OS->>DB: tx UPDATE orders CONFIRMED, confirmed_at, lock cleared + history
     OS--)NS: ORDER_CONFIRMED to USER
@@ -298,7 +299,7 @@ sequenceDiagram
 
     C->>OS: POST /orders/{orderId}/pay (P1, CARD tok_fail)
     OS->>DB: claim, load own order, acquire payment lease
-    OS->>PY: POST /internal/v1/payments {idempotencyKey pay:orderId:P1}
+    OS->>PY: POST /internal/payments {idempotencyKey pay:orderId:P1}
     PY-->>OS: 201 PaymentDto status FAILED, failureCode CARD_DECLINED
     OS->>DB: tx UPDATE orders PAYMENT_FAILED, payment_id, payment_status FAILED, lock cleared + history
     OS--)NS: PAYMENT_FAILED to USER
@@ -328,7 +329,7 @@ sequenceDiagram
     OS-->>C: 402 replayed from idempotency_records (no new charge)
     C->>OS: POST /orders/{orderId}/pay (NEW key P2, UPI asha.rao@okicici)
     OS->>DB: claim P2, load order PAYMENT_FAILED (payable), not expired, acquire lease
-    OS->>PY: POST /internal/v1/payments {idempotencyKey pay:orderId:P2}
+    OS->>PY: POST /internal/payments {idempotencyKey pay:orderId:P2}
     PY-->>OS: 201 PaymentDto SUCCEEDED (new payment id)
     OS->>IS: commit reservation
     IS-->>OS: 200 COMMITTED
@@ -337,7 +338,7 @@ sequenceDiagram
 ```
 
 **Notes**
-- `payment_id` always points at the **latest** attempt. Full attempt history is in payment-service (`GET /api/v1/payments?orderId=`).
+- `payment_id` always points at the **latest** attempt. Full attempt history is in payment-service (`GET /api/payments?orderId=`).
 - Reusing P1 with a **different** body (new card) → `422 IDEMPOTENCY_KEY_REUSED`.
 
 ### 3.4 Pay — payment timeout, then client retry with the same key (unknown outcome)
@@ -353,7 +354,7 @@ sequenceDiagram
 
     C->>OS: POST /orders/{orderId}/pay (P3, CARD tok_slow)
     OS->>DB: claim P3, load order, acquire lease
-    OS->>PY: POST /internal/v1/payments {idempotencyKey pay:orderId:P3}
+    OS->>PY: POST /internal/payments {idempotencyKey pay:orderId:P3}
     Note over PY: tok_slow takes 6 s
     OS--xPY: gives up after 5 s (timeout)
     OS->>DB: clear lease, DELETE claim P3 (NOT stored)
@@ -362,7 +363,7 @@ sequenceDiagram
     Note over C: client retries with the SAME key P3
     C->>OS: POST /orders/{orderId}/pay (P3, same body)
     OS->>DB: claim P3 again (no stored record), order still PENDING_PAYMENT, acquire lease
-    OS->>PY: POST /internal/v1/payments {idempotencyKey pay:orderId:P3}
+    OS->>PY: POST /internal/payments {idempotencyKey pay:orderId:P3}
     PY-->>OS: 200 original PaymentDto SUCCEEDED (no second charge)
     OS->>IS: commit reservation
     IS-->>OS: 200 COMMITTED
@@ -392,13 +393,13 @@ sequenceDiagram
     Note over C,IS: user pays at 10:30:28, reservation expiresAt 10:30:30
     C->>OS: POST /orders/{orderId}/pay (P4, CARD tok_visa)
     OS->>OS: now before expires_at, acquire lease
-    OS->>PY: POST /internal/v1/payments
+    OS->>PY: POST /internal/payments
     Note over IS: 10:30:30 inventory sweeper marks reservation EXPIRED and frees the stock
     PY-->>OS: 201 SUCCEEDED
     OS->>DB: save payment_id, payment_status SUCCEEDED
     OS->>IS: POST /reservations/{reservationId}/commit
     IS-->>OS: 409 RESERVATION_NOT_ACTIVE
-    OS->>PY: POST /internal/v1/payments/{paymentId}/refunds {amount 2647.00, idempotencyKey refund:orderId}
+    OS->>PY: POST /internal/payments/{paymentId}/refunds {amount 2647.00, idempotencyKey refund:orderId}
     alt refund ok
         PY-->>OS: 200 PaymentDto REFUNDED
         OS->>DB: tx CANCELLED (PAYMENT_TIMEOUT), payment_status REFUNDED, items CANCELLED, lock cleared + history
@@ -491,6 +492,7 @@ sequenceDiagram
 - **Release first, then cancel.** Inventory answers `409 RESERVATION_NOT_ACTIVE` when the reservation is already `COMMITTED`, which means a payment captured the stock. Asking inventory first guarantees we never cancel a paid order; we re-read the order instead.
 - After a successful release, the stock is free again. If a `/pay` sneaks in before the DB update, its commit fails (`RESERVATION_NOT_ACTIVE`) and the pay flow refunds and cancels (flow 3.5), so the end state is still consistent.
 - Release is idempotent (`RELEASED`/`EXPIRED` → 200), so a retried cancel after a 503 is safe.
+- **Staff cancel** uses the same endpoint and the same flow (gateway rule `orders-cancel` admits `orders:manage` or `orders:cancel:own`). When the forwarded permissions contain `orders:manage`, order-service first requires a `reason` of 5–255 characters (`400 VALIDATION_FAILED` otherwise), loads the order **without** the `user_id` filter, records `ADMIN_CANCELLED` with `changed_by_role = ADMIN`, and returns the full view. Without `orders:manage` someone else's order is `404 ORDER_NOT_FOUND`.
 
 ### 4.2 Cancel after confirmation (refund + stock return)
 
@@ -509,17 +511,17 @@ sequenceDiagram
     OS->>OS: CONFIRMED and no item SHIPPED or DELIVERED
     OS->>DB: tx bump order version WHERE CONFIRMED, items PENDING to CANCELLED
     Note over OS,DB: vendors can no longer ship these items
-    OS->>PY: POST /internal/v1/payments/{paymentId}/refunds {amount 2647.00, idempotencyKey refund:orderId}
+    OS->>PY: POST /internal/payments/{paymentId}/refunds {amount 2647.00, idempotencyKey refund:orderId}
     alt refund ok
         PY-->>OS: 200 PaymentDto REFUNDED
-        OS->>IS: POST /internal/v1/inventory/returns {orderId, items} (reservation is COMMITTED)
+        OS->>IS: POST /internal/inventory/returns {orderId, items} (reservation is COMMITTED)
         alt returns ok (or replay)
             IS-->>OS: 200 returnedItems 2
         else 404 RESERVATION_NOT_FOUND, 409 RESERVATION_NOT_ACTIVE, 400 VALIDATION_FAILED, or 503 after retries
             IS--xOS: rejected or unavailable
             Note over OS: ERROR log + order_compensation_failures_total, continue
         end
-        OS->>DB: tx CANCELLED (USER_REQUESTED), cancelled_at, payment_status REFUNDED + history
+        OS->>DB: tx CANCELLED (USER_REQUESTED, or ADMIN_CANCELLED with orders:manage), cancelled_at, payment_status REFUNDED + history
         OS--)NS: ORDER_CANCELLED to USER
         OS--)NS: ORDER_CANCELLED to each VENDOR
         OS-->>C: 200 CANCELLED
@@ -539,67 +541,101 @@ sequenceDiagram
 
 ## 5. Fulfilment
 
-### 5.1 Vendor ships — partial, then full
+### 5.1 Shop owner ships a fulfilment: partial, then full
+
+A fulfilment is one order line (`fulfilmentId` = order item id). Gateway rule `fulfilments-ship` admits `POST /api/fulfilments/{fulfilmentId}/ship` only with `store:manage`.
 
 ```mermaid
 sequenceDiagram
     autonumber
-    actor VA as Acme Audio (vendor)
-    actor VK as Kitchen Kart (vendor)
+    actor VA as Acme Audio owner
+    actor VK as Kitchen Kart owner
+    participant GW as api-gateway
     participant OS as order-service
     participant VS as vendor-service
-    participant DB as order_db
+    participant FS as Firestore
     participant NS as notification-service
 
-    VA->>OS: POST /vendor/orders/{orderId}/items/{item1}/ship {Delhivery, DLV4839201776IN}
-    OS->>VS: GET /internal/v1/vendors/by-user/{userId} (cache miss)
+    VA->>GW: POST /api/fulfilments/{item1}/ship {Delhivery, DLV4839201776IN}
+    GW->>GW: gateway rule fulfilments-ship needs store:manage - ok
+    GW->>OS: forward (X-User-Id, X-User-Permissions store:manage,...)
+    OS->>VS: GET /internal/vendors/by-user/{userId} (cache miss)
     VS-->>OS: 200 VendorSummaryDto APPROVED (cached 60 s)
-    OS->>DB: SELECT item WHERE id AND order_id AND vendor_id
-    OS->>OS: order CONFIRMED, item PENDING
-    OS->>DB: tx UPDATE item SHIPPED WHERE fulfilment_status PENDING
-    OS->>DB: reload items, derive status, 1 of 2 shipped
-    OS->>DB: UPDATE orders PARTIALLY_SHIPPED WHERE version + history
+    OS->>FS: GET fulfilments/{item1}
+    FS-->>OS: line, vendorId = Acme Audio, orderId
+    OS->>FS: tx GET orders/{orderId}
+    OS->>OS: order CONFIRMED, line PENDING and owned by Acme Audio
+    OS->>OS: line SHIPPED, derive status, 1 of 2 shipped
+    OS->>FS: tx SET orders/{orderId} PARTIALLY_SHIPPED + history (VENDOR), SET fulfilments/{item1}, fulfilments/{item2}
     OS--)NS: ORDER_SHIPPED to USER (boAt Airdopes 141, Delhivery)
-    OS-->>VA: 200 VendorOrderResponse PARTIALLY_SHIPPED (only Acme items)
+    OS-->>VA: 200 FulfilmentResponse SHIPPED, orderStatus PARTIALLY_SHIPPED
 
-    VK->>OS: POST /vendor/orders/{orderId}/items/{item2}/ship {Blue Dart, BD77120934IN}
-    OS->>VS: GET by-user (cache miss for this vendor)
+    VK->>GW: POST /api/fulfilments/{item2}/ship {Blue Dart, BD77120934IN}
+    GW->>OS: forward (store:manage)
+    OS->>VS: GET by-user (cache miss for this owner)
     VS-->>OS: APPROVED
-    OS->>DB: tx UPDATE item2 SHIPPED, all non-cancelled items shipped
-    alt version conflict (concurrent update)
-        DB-->>OS: OptimisticLockingFailure
-        OS->>DB: retry whole tx (max 3)
+    OS->>FS: GET fulfilments/{item2}
+    OS->>FS: tx GET orders/{orderId}
+    alt concurrent write to the order
+        FS-->>OS: transaction contention
+        OS->>FS: Firestore retries the whole transaction
     end
-    OS->>DB: UPDATE orders SHIPPED, shipped_at + history
+    OS->>OS: all non-cancelled lines shipped
+    OS->>FS: tx SET orders/{orderId} SHIPPED, shippedAt + history, SET both fulfilments
     OS--)NS: ORDER_SHIPPED to USER (Milton flask, Blue Dart)
-    OS-->>VK: 200 VendorOrderResponse SHIPPED (only Kitchen Kart items)
+    OS-->>VK: 200 FulfilmentResponse SHIPPED, orderStatus SHIPPED
+```
+
+**Other outcomes**
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor VK as Kitchen Kart owner
+    actor S as Support agent (orders:read)
+    participant GW as api-gateway
+    participant OS as order-service
+    participant FS as Firestore
+
+    VK->>GW: POST /api/fulfilments/{item1}/ship (Acme Audio's line)
+    GW->>OS: forward (store:manage)
+    OS->>FS: GET fulfilments/{item1}
+    OS->>OS: vendorId is not Kitchen Kart
+    OS-->>VK: 404 FULFILMENT_NOT_FOUND (order untouched)
+    VK->>GW: POST /api/fulfilments/{item2}/ship again
+    GW->>OS: forward (store:manage)
+    OS->>FS: tx GET orders/{orderId}
+    OS-->>VK: 409 INVALID_ORDER_STATE (line already SHIPPED, nothing written)
+    S->>GW: POST /api/fulfilments/{item1}/ship
+    GW->>GW: gateway rule fulfilments-ship needs store:manage - missing
+    GW-->>S: 403 FORBIDDEN
 ```
 
 **Notes**
-- Vendor A can never ship vendor B's item: the lookup filters on `vendor_id`, and a mismatch is `404 ORDER_ITEM_NOT_FOUND`.
-- Two vendors shipping at the same instant both update the order row; `@Version` makes one retry and re-derive the status, so the result is always `SHIPPED`, never stuck at `PARTIALLY_SHIPPED`.
-- A `SUSPENDED` vendor gets `403 VENDOR_NOT_ACTIVE` (at most 60 s after suspension, because of the cache).
+- An owner can never see or ship another shop's line: the line's `vendorId` must equal the caller's own shop, and a mismatch is `404 FULFILMENT_NOT_FOUND` (never `403`).
+- The order document and every `fulfilments` document of the order are written in **one** Firestore transaction, so `GET /api/fulfilments` always matches `GET /api/orders/{orderId}`. Two owners shipping at the same instant both touch the order document; Firestore retries the losing transaction, which re-derives the status, so the result is always `SHIPPED`, never stuck at `PARTIALLY_SHIPPED`.
+- A `SUSPENDED` shop gets `403 VENDOR_NOT_ACTIVE` (at most 60 s after suspension, because of the cache).
+- Reads use gateway rule `fulfilments-read` (`orders:read` or `store:manage`): with `orders:read` the caller lists every shop's lines with the buyer (`userId`) and may filter by `vendorId`; a shop owner sees only their own lines, and sending `vendorId` is `400 VALIDATION_FAILED`.
 
-### 5.2 Admin marks delivered
+### 5.2 Staff marks delivered
 
 ```mermaid
 sequenceDiagram
     autonumber
-    actor A as Admin
+    actor A as Admin or ORDER_MANAGER
     participant GW as api-gateway
     participant OS as order-service
     participant DB as order_db
     participant NS as notification-service
 
-    A->>GW: POST /api/v1/admin/orders/{orderId}/deliver (JWT permissions include orders:manage)
-    GW->>GW: /admin/** needs ROLE_ADMIN or at least one permission - ok
-    GW->>OS: forward
-    OS->>OS: PreAuthorize hasAuthority orders:manage - ok
+    A->>GW: POST /api/orders/{orderId}/deliver
+    GW->>GW: gateway rule orders-deliver needs orders:manage - ok
+    GW->>OS: forward (X-User-Id, X-User-Permissions orders:read,orders:manage,...)
     OS->>DB: SELECT order
     alt status SHIPPED
         OS->>DB: tx items SHIPPED to DELIVERED, order DELIVERED WHERE version, history (changed_by caller, role ADMIN)
         OS--)NS: ORDER_DELIVERED to USER
-        OS-->>A: 200 AdminOrderResponse DELIVERED
+        OS-->>A: 200 OrderResponse (full view) DELIVERED
     else PARTIALLY_SHIPPED, DELIVERED, CANCELLED or other
         OS-->>A: 409 INVALID_ORDER_STATE
     else not found
@@ -608,9 +644,10 @@ sequenceDiagram
 ```
 
 **Notes**
-- "Admin" is any caller holding `orders:manage`: system `ADMIN` or a custom role such as `ORDER_MANAGER`. History stores `changed_by_role = ADMIN` for both (meaning "admin‑permission holder"); `changed_by` is the caller's user id.
+- "Staff" is any caller holding `orders:manage`: system `ADMIN` or a custom role such as `ORDER_MANAGER`. History stores `changed_by_role = ADMIN` for both (meaning "`orders:manage` holder"); `changed_by` is the caller's user id.
+- Order-service does not check the permission again; gateway rule `orders-deliver` is the only gate.
 
-### 5.3 Support agent: can view, cannot deliver (permission check)
+### 5.3 Support agent: sees all orders, cannot deliver
 
 `SUPPORT_AGENT` is a custom role with `orders:read` (plus `users:read`, `payments:read`) but **not** `orders:manage` ([07-roles-and-permissions.md §5](../01-cross-cutting/07-roles-and-permissions.md#5-suggested-custom-roles-examples-for-docstests-not-seeded)).
 
@@ -622,24 +659,27 @@ sequenceDiagram
     participant OS as order-service
     participant DB as order_db
 
-    Note over S: JWT roles USER SUPPORT_AGENT, permissions orders:read payments:read users:read
-    S->>GW: GET /api/v1/admin/orders/{orderId}
-    GW->>GW: /admin/** needs ROLE_ADMIN or at least one permission - ok
-    GW->>OS: forward
-    OS->>OS: PreAuthorize hasAuthority orders:read - ok
-    OS->>DB: SELECT order + items + history
-    OS-->>S: 200 AdminOrderResponse
-    S->>GW: POST /api/v1/admin/orders/{orderId}/deliver
-    GW->>GW: has at least one permission - ok (gateway does not check which)
-    GW->>OS: forward
-    OS->>OS: PreAuthorize hasAuthority orders:manage - missing
-    OS-->>S: 403 FORBIDDEN (caller lacks orders:manage)
-    Note over OS,DB: Rejected before the service method runs: no DB read, no history row, no notification
+    Note over S: token roles USER SUPPORT_AGENT, permissions orders:read payments:read users:read
+    S->>GW: GET /api/orders/{orderId} (another customer's order)
+    GW->>GW: gateway rule orders-read needs orders:read or orders:read:own - ok
+    GW->>OS: forward (X-User-Permissions includes orders:read)
+    OS->>OS: orders:read forwarded - scope all orders, full view
+    OS->>DB: SELECT order + items + history (no user_id filter)
+    OS-->>S: 200 OrderResponse with userId, reservationId, changedBy
+    S->>GW: POST /api/orders/{orderId}/cancel {reason ...}
+    GW->>GW: gateway rule orders-cancel needs orders:manage or orders:cancel:own - ok (USER grants orders:cancel:own)
+    GW->>OS: forward (no orders:manage)
+    OS->>DB: SELECT order WHERE id AND user_id = agent
+    OS-->>S: 404 ORDER_NOT_FOUND (own scope only)
+    S->>GW: POST /api/orders/{orderId}/deliver
+    GW->>GW: gateway rule orders-deliver needs orders:manage - missing
+    GW-->>S: 403 FORBIDDEN
+    Note over GW,OS: Rejected at the gateway: order-service is not called, no DB read, no history row, no notification
 ```
 
 **Notes**
-- The gateway only filters out callers with no admin authority at all; the per‑endpoint permission is decided by `@PreAuthorize` in order-service.
-- To let the agent deliver, an admin adds `orders:manage` to the role (or grants `ORDER_MANAGER`). It takes effect at the agent's next token refresh (≤ 15 min).
+- The gateway decides *whether* a call may run (rule table, any-of permissions); order-service decides *which orders* it sees (`orders:read` → all, `orders:manage` → cancel any, otherwise own).
+- To let the agent deliver or cancel any order, an admin adds `orders:manage` to the role (or grants `ORDER_MANAGER`). It takes effect at the agent's next token refresh (≤ 15 min).
 
 ---
 

@@ -1,0 +1,5 @@
+{
+  "firestore": {
+    "indexes": "src/main/resources/firestore.indexes.json"
+  }
+}

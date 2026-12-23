@@ -60,7 +60,7 @@ classDiagram
         +forbiddenResult(String toolName) String
     }
     class ToolAccessRules {
-        <<shopmcp-common>>
+        <<support>>
         +requirementFor(String toolName)$ Optional~ToolRequirement~
         +isAllowed(String toolName, Set~String~ roles, Set~String~ permissions)$ boolean
         +toolsUnlockedBy(Permission p)$ Set~String~
@@ -219,7 +219,7 @@ classDiagram
 | `PerUserMcpClientFactory` | Fallback (`header-propagation: PER_TOKEN_CLIENT`): one `McpAsyncClient` per token hash with fixed headers, cached until the token expires |
 | `ToolArgumentSanitizer` | Redacts `cardToken`, masks `upiId`, `gstin`, `businessPhone` before persistence and before SSE `tool_call` events |
 | `ToolCallSummarizer` | One‑line summary for API/SSE: errors → `"<code>"`. Results with `total` → `"N results"`. `orderNumber` + `status` → `"ORD-… CONFIRMED"`. `added`/`updated`/`removed` → `"cart total ₹X"`. Else `"done"` |
-| `SecurityConfig` | Resource server. `/api/v1/chat/**` authenticated. `/actuator/health/**` permitAll. Everything else `denyAll`. CSRF off |
+| `SecurityConfig` | Resource server. `/api/chat/**` authenticated. `/actuator/health/**` permitAll. Everything else `denyAll`. CSRF off |
 | `AiConfig` | `ChatClient` bean (default system prompt **not** set globally, since it's per request), `McpToolNamePrefixGenerator.noPrefix()`, the hook that attaches `McpAuthHeaderCustomizer` to the MCP transport WebClient (⚠️ VERIFY hook type) |
 
 ## 3. DTO catalog
@@ -241,7 +241,7 @@ classDiagram
 | `ConversationSummaryResponse` | `String id`, `String title`, `int messageCount`, `Instant lastMessageAt`, `Instant createdAt` |
 | `ConversationDetailResponse` | `String id`, `String title`, `int messageCount`, `Instant createdAt`, `Instant lastMessageAt`, `List<ChatMessageResponse> messages`, `boolean hasMore` |
 | `ChatMessageResponse` | `String id`, `MessageRole role`, `String content` (USER/ASSISTANT only), `String toolName`, `ToolStatus toolStatus`, `String summary` (TOOL only, with `includeTools=true`), `Instant createdAt` |
-| `PageResponse<ConversationSummaryResponse>` | from `shopmcp-common` |
+| `PageResponse<ConversationSummaryResponse>` | the service's own `dto/response/PageResponse` |
 
 ### 3.3 SSE event payloads (`ChatStreamEvent` sealed interface)
 

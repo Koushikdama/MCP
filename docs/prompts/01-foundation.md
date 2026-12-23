@@ -27,11 +27,11 @@ Create:
      with properties record ShopmcpProperties (shopmcp.security.*, shopmcp.internal.*).
    Unit tests for GlobalExceptionHandler and InternalTokenFilter.
 4. discovery-server per its README.
-5. api-gateway per docs/03-api-gateway: routes table, /api/v1/admin/** = ROLE_ADMIN or any permission (AdminAccess), global filters (internal path blocking → 404, strip internal headers,
+5. api-gateway per docs/03-api-gateway: routes table, /api/admin/** = ROLE_ADMIN or any permission (AdminAccess), global filters (internal path blocking → 404, strip internal headers,
    correlation id, access log), SecurityConfig edge rules, in-memory token-bucket rate limiters + key resolvers,
    per-route timeouts and circuit breakers with FallbackController, GatewayErrorWebExceptionHandler, CORS.
    Tests: /internal/** → 404, missing token on protected route → 401 ProblemDetail, rate limit → 429.
    Verify the correct gateway property prefix for the chosen Spring Cloud version.
 
-Done when: docker compose up -d mysql works, Eureka at :8761 shows api-gateway, and curl :8080/internal/v1/x returns a 404 ProblemDetail.
+Done when: docker compose up -d mysql works, Eureka at :8761 shows api-gateway, and curl :8080/internal/x returns a 404 ProblemDetail.
 ```

@@ -16,7 +16,7 @@ Non-negotiable rules:
    exception / security / config / scheduler. NOT hexagonal. Controllers never touch repositories.
 3. MySQL via R2DBC (io.asyncer:r2dbc-mysql) + Flyway (JDBC) migrations exactly matching the ER doc.
    UUID CHAR(36) ids generated in the app; entities implement Persistable<String>.
-4. Inter-service calls: @LoadBalanced WebClient to lb://<service>/internal/v1/... with X-Internal-Token,
+4. Inter-service calls: @LoadBalanced WebClient to lb://<service>/internal/... with X-Internal-Token,
    timeouts, retries only for idempotent calls, Resilience4j circuit breakers. No Kafka.
 5. Security: OAuth2 resource server validating RS256 JWTs from the JWKS URI. System roles USER/VENDOR/ADMIN plus
    admin-defined custom roles (docs/01-cross-cutting/07-roles-and-permissions.md). Admin endpoints use

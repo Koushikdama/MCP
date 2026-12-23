@@ -8,7 +8,7 @@ Read fully: docs/08-cart-service/* and cart rows of docs/01-cross-cutting/03-int
 Implement exactly:
 - Flyway from the ER doc (carts, cart_items with unique(cart_id, product_id)).
 - Cart stores only productId + quantity; created lazily on first add.
-- GET /api/v1/cart enriches live: product batch (prices, names, images, purchasable) + inventory availability,
+- GET /api/cart enriches live: product batch (prices, names, images, purchasable) + inventory availability,
   computes line totals, subtotal over valid lines, per-line issues, hasIssues. Product-service down → 503;
   inventory down → availability null (degraded).
 - Add / update / remove / clear with all documented limits and errors (MAX_QUANTITY_EXCEEDED, CART_LIMIT_REACHED,

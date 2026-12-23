@@ -1,0 +1,10 @@
+<h1>Link expired</h1>
+<p class="lead">{{message}}</p>
+{{error}}
+<form method="post" action="/oauth2/email-action/resend">
+<label for="email">Email</label>
+<input id="email" name="email" type="email" value="{{email}}" autocomplete="username" required>
+<label for="password">Password</label>
+<input id="password" name="password" type="password" autocomplete="current-password" required>
+<button type="submit">Send a new link</button>
+</form>

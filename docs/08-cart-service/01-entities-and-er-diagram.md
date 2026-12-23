@@ -32,7 +32,7 @@ erDiagram
 | Column | Type | Null | Default | Constraints | Description |
 |---|---|---|---|---|---|
 | `id` | `CHAR(36)` | no | — | PK | UUID |
-| `user_id` | `CHAR(36)` | no | — | UNIQUE `uk_carts_user` | Owner (JWT `sub`) |
+| `user_id` | `CHAR(36)` | no | — | UNIQUE `uk_carts_user` | Owner (`X-User-Id`, the token `sub`) |
 | `created_at` | `DATETIME(6)` | no | — | — | Lazy creation time |
 | `updated_at` | `DATETIME(6)` | no | — | — | Last add/update/remove (returned as `updatedAt`) |
 
@@ -134,7 +134,7 @@ CREATE TABLE cart_items (
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_0900_ai_ci;
 ```
 
-> The `CHECK` mirrors the Java rule as a last line of defence. If `CART_MAX_QTY` is ever raised above 10, add a migration that changes the constraint.
+> The `CHECK` mirrors the Java rule as a last line of defence. If `shopmcp.cart.max-quantity-per-line` is ever raised above 10, add a migration that changes the constraint.
 
 ## 5. Key SQL (in `CartRepository` / `CartItemRepository`)
 

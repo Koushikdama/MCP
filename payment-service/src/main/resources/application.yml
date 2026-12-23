@@ -1,0 +1,35 @@
+server:
+  port: 8087
+  address: 127.0.0.1
+  shutdown: graceful
+
+spring:
+  application:
+    name: payment-service
+  jackson:
+    default-property-inclusion: non_null
+
+shopmcp:
+  firebase:
+    project-id: payment-service-27862
+    credentials-path: secrets/payment-service.json
+  payment:
+    provider: mock
+    mock:
+      latency: 300ms
+      slow-latency: 6s
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,prometheus
+  endpoint:
+    health:
+      probes:
+        enabled: true
+
+springdoc:
+  paths-to-exclude: /internal/**
+  swagger-ui:
+    path: /swagger-ui.html

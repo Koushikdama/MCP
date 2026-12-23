@@ -6,7 +6,7 @@
 
 ## 2. Responsibilities
 
-- `POST /api/v1/chat` (JSON) and `POST /api/v1/chat/stream` (SSE): one user message in, one assistant reply out, with up to **8 tool‑call iterations** in between.
+- `POST /api/chat` (JSON) and `POST /api/chat/stream` (SSE): one user message in, one assistant reply out, with up to **8 tool‑call iterations** in between.
 - Conversation CRUD for the owner: list, get (with messages), delete.
 - **Layer 1 of chat authorization**: filter tools **per request** with the shared `ToolAccessRules` (shopmcp-common) against the **roles and permissions in the JWT** (each `admin_*` tool needs its permission or `ADMIN`, role‑management tools need `ADMIN`, `vendor_*` needs `VENDOR`), and refuse locally any tool call the model makes to a tool it wasn't offered.
 - Propagate `Authorization`, `X-Chat-Message-Id`, `X-Correlation-Id` to mcp-server on **every** MCP HTTP request.
@@ -30,7 +30,7 @@
 | Database | `chat_db` (user `chat_svc`) |
 | Base package | `com.shopmcp.chat` |
 | Eureka name | `mcp-chat-client` |
-| Gateway prefix | `/api/v1/chat/**` → `lb://mcp-chat-client`, **response timeout 120 s**, gateway rate limit 20/min/user. Also reachable directly on `http://localhost:8091` |
+| Gateway prefix | `/api/chat/**` → `lb://mcp-chat-client`, **response timeout 120 s**, gateway rate limit 20/min/user. Also reachable directly on `http://localhost:8091` |
 | LLM | Anthropic, default `claude-opus-5-5` (configurable: `claude-sonnet-5-5`, `claude-haiku-5-5`) |
 | MCP | Spring AI MCP client, **ASYNC**, Streamable HTTP → `${MCP_SERVER_URL}/mcp` |
 | Spring AI | 2.0.x (same line as mcp-server) |
@@ -53,14 +53,14 @@ It calls **no** `/internal/**` endpoints and **not** the gateway.
 
 | Caller | Path |
 |---|---|
-| Clients via api-gateway | `/api/v1/chat/**` |
-| Clients directly (dev, curl) | `http://localhost:8091/api/v1/chat/**` |
+| Clients via api-gateway | `/api/chat/**` |
+| Clients directly (dev, curl) | `http://localhost:8091/api/chat/**` |
 
 ## 5. How one chat turn works
 
 ```mermaid
 flowchart TB
-    A["POST /api/v1/chat + JWT"] --> B["SecurityConfig: validate JWT (JWKS)"]
+    A["POST /api/chat + JWT"] --> B["SecurityConfig: validate JWT (JWKS)"]
     B --> C["ChatRateLimiter: 20/min/user"]
     C --> D["ConversationService: load own conversation or create, save USER message (id = X-Chat-Message-Id)"]
     D --> E["HistoryAssembler: last 20 USER/ASSISTANT msgs + their TOOL rows → Spring AI messages"]
@@ -384,7 +384,7 @@ Current user:
 mcp-chat-client/src/main/java/com/shopmcp/chat/
 ├── ChatApplication.java
 ├── controller/
-│   ├── ChatController.java              # POST /api/v1/chat, POST /api/v1/chat/stream
+│   ├── ChatController.java              # POST /api/chat, POST /api/chat/stream
 │   └── ConversationController.java      # GET list, GET one, DELETE
 ├── service/
 │   ├── ChatService.java                 # orchestrates a turn: limits, history, tools, loop, persistence

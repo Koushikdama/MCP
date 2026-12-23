@@ -1,0 +1,36 @@
+server:
+  port: 8082
+  address: 127.0.0.1
+  shutdown: graceful
+
+spring:
+  application:
+    name: vendor-service
+  jackson:
+    default-property-inclusion: non_null
+
+shopmcp:
+  firebase:
+    project-id: vendor-service-40d85
+    credentials-path: secrets/vendor-service.json
+  services:
+    user-service: http://localhost:8081
+    product-service: http://localhost:8083
+    notification-service: http://localhost:8088
+  downstream:
+    timeout: 2s
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,prometheus
+  endpoint:
+    health:
+      probes:
+        enabled: true
+
+springdoc:
+  paths-to-exclude: /internal/**
+  swagger-ui:
+    path: /swagger-ui.html

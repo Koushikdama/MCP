@@ -160,7 +160,66 @@ classDiagram
 | `DELETE /cart/items/{productId}` | `cartService.removeItem(uid, productId).thenReturn(ResponseEntity.noContent().build())` |
 | `DELETE /cart` | `cartService.clear(uid).thenReturn(ResponseEntity.noContent().build())` |
 
-`userId` always comes from `CurrentUserResolver` (JWT `sub`), never from the request.
+`userId` always comes from `CurrentUserResolver` (`X-User-Id`, set by the gateway from the token's `sub`), never from the request body or path.
+
+### 1.1a Caller identity (`security/`)
+
+The service validates no token. The api-gateway authenticates and authorises every request, strips client-sent `X-User-*` headers and sets them from the verified token; `GatewayUserFilter` only reads them.
+
+```mermaid
+classDiagram
+    direction LR
+    class GatewayUserFilter {
+        <<WebFilter, order HIGHEST_PRECEDENCE+20>>
+        +filter(ServerWebExchange exchange, WebFilterChain chain) Mono~Void~
+    }
+    class GatewayHeaders {
+        <<constants>>
+        USER_ID = X-User-Id
+        USER_EMAIL = X-User-Email
+        USER_NAME = X-User-Name
+        USER_ROLES = X-User-Roles
+        USER_PERMISSIONS = X-User-Permissions
+    }
+    class GatewayAuthentication {
+        <<AbstractAuthenticationToken>>
+        +getPrincipal() CurrentUser
+        +getName() String
+    }
+    class GatewayPermissions {
+        +withPermissions(Context ctx, Set permissions)$ Context
+        +current()$ Mono~Set~
+    }
+    class CurrentUser {
+        <<record>>
+        String userId
+        String email
+        String name
+        Set~String~ roles
+        Set~String~ permissions
+    }
+    class CurrentUserResolver {
+        +currentUser() Mono~CurrentUser~
+        +optionalCurrentUser() Mono~CurrentUser~
+        +currentUserId() Mono~String~
+        +permissions() Mono~Set~
+    }
+    class SecurityConfig {
+        <<anyExchange permitAll>>
+        +securityWebFilterChain(ServerHttpSecurity http, ShopSecurity shopSecurity) SecurityWebFilterChain
+    }
+    GatewayUserFilter ..> GatewayHeaders
+    GatewayUserFilter ..> GatewayAuthentication : X-User-Id present
+    GatewayUserFilter ..> GatewayPermissions
+    GatewayAuthentication --> CurrentUser
+    CurrentUserResolver ..> GatewayAuthentication
+    CurrentUserResolver ..> GatewayPermissions
+```
+
+- `X-User-Id` present → `CurrentUser(userId, email, name, roles, permissions)` with email and name URL-decoded, roles and permissions split on `,`; `GatewayAuthentication` grants `ROLE_<role>` authorities and is put in the reactive security context.
+- No `X-User-Id` → anonymous. `CurrentUserResolver.currentUser()` → `401 UNAUTHORIZED` (every `/api/cart/**` endpoint needs it).
+- `X-User-Permissions` is always copied into the Reactor context (`GatewayPermissions`), even without `X-User-Id`, so `CurrentUserResolver.permissions()` returns it for an anonymous call too. Cart-service makes no decision on permissions, so this changes nothing in practice.
+- `InternalWebClientFactory` (client package) adds `X-Correlation-Id` and, only when the request has a gateway user, `X-User-Id` to calls to product-service and inventory-service. No internal token is sent.
 
 ### 1.2 Transaction boundaries
 
@@ -203,9 +262,9 @@ public record UpdateCartItemRequest(
 
 | Record | Fields | Remote endpoint |
 |---|---|---|
-| `ProductBatchRequest` | `productIds` (≤ 100) | `POST /internal/v1/products/batch` |
+| `ProductBatchRequest` | `productIds` (≤ 100) | `POST /internal/products/batch` |
 | `ProductSnapshotDto` | `id`, `vendorId`, `sku`, `name`, `price`, `currency`, `status`, `purchasable`, `primaryImageUrl` | response (unknown ids omitted) |
-| `AvailabilityRequest` | `productIds` (≤ 100) | `POST /internal/v1/inventory/availability` |
+| `AvailabilityRequest` | `productIds` (≤ 100) | `POST /internal/inventory/availability` |
 | `AvailabilityDto` | `productId`, `availableQuantity`, `inStock` | response (unknown ids omitted) |
 
 ## 3. Exceptions

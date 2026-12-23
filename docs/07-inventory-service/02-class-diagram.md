@@ -8,21 +8,16 @@
 classDiagram
     direction LR
 
-    class VendorInventoryController {
+    class InventoryController {
         <<RestController>>
-        +list(boolean lowStockOnly, Pageable page) Mono~PageResponse~InventoryResponse~~
+        +list(boolean lowStockOnly, String vendorId, Pageable page) Mono~PageResponse~InventoryResponse~~
         +get(String productId) Mono~InventoryResponse~
+        +movements(String productId, MovementFilter filter, Pageable page) Mono~PageResponse~StockMovementResponse~~
         +restock(String productId, RestockRequest req) Mono~InventoryResponse~
         +adjust(String productId, AdjustStockRequest req) Mono~InventoryResponse~
         +updateThreshold(String productId, UpdateThresholdRequest req) Mono~InventoryResponse~
-        +movements(String productId, MovementFilter filter, Pageable page) Mono~PageResponse~StockMovementResponse~~
     }
-    class AdminInventoryController {
-        <<RestController>>
-        +list(boolean lowStockOnly, String vendorId, Pageable page) Mono~PageResponse~InventoryResponse~~
-        +movements(String productId, MovementFilter filter, Pageable page) Mono~PageResponse~StockMovementResponse~~
-    }
-    note for AdminInventoryController "PreAuthorize hasAuthority inventory:read\non list and movements"
+    note for InventoryController "/api/inventory\nreads: gateway rule inventory-read\nwrites: gateway rule inventory-write"
     class InternalInventoryController {
         <<RestController>>
         +create(CreateInventoryRequest req) Mono~ResponseEntity~InventoryDto~~
@@ -40,9 +35,8 @@ classDiagram
         <<Service>>
         +create(CreateInventoryRequest req, String performedBy) Mono~InventoryDto~
         +availability(List~String~ productIds) Flux~AvailabilityDto~
-        +listForVendor(String vendorId, boolean lowStockOnly, Pageable page) Mono~PageResponse~InventoryResponse~~
-        +listForAdmin(String vendorId, boolean lowStockOnly, Pageable page) Mono~PageResponse~InventoryResponse~~
-        +getForVendor(String vendorId, String productId) Mono~InventoryResponse~
+        +list(InventoryScope scope, String vendorId, boolean lowStockOnly, Pageable page) Mono~PageResponse~InventoryResponse~~
+        +get(InventoryScope scope, String productId) Mono~InventoryResponse~
         +restock(String vendorId, String productId, RestockRequest req, String userId) Mono~InventoryResponse~
         +adjust(String vendorId, String productId, AdjustStockRequest req, String userId) Mono~InventoryResponse~
         +updateThreshold(String vendorId, String productId, UpdateThresholdRequest req) Mono~InventoryResponse~
@@ -61,17 +55,31 @@ classDiagram
     }
     class StockMovementService {
         <<Service>>
-        +forVendor(String vendorId, String productId, MovementFilter f, Pageable p) Mono~PageResponse~StockMovementResponse~~
-        +forAdmin(String productId, MovementFilter f, Pageable p) Mono~PageResponse~StockMovementResponse~~
+        +find(InventoryScope scope, String productId, MovementFilter f, Pageable p) Mono~PageResponse~StockMovementResponse~~
     }
     class LowStockService {
         <<Service>>
         +evaluate(String productId) Mono~Void~
         +resetIfRecovered(String productId) Mono~Void~
     }
-    class VendorContextService {
+    class StoreContextService {
         <<Service>>
-        +requireApprovedVendorId(String userId) Mono~String~
+        +requireStoreId(String userId) Mono~String~
+    }
+    class InventoryAccessService {
+        <<Service>>
+        +readScope() Mono~InventoryScope~
+        +writeScope() Mono~InventoryScope~
+    }
+    class InventoryScope {
+        <<record>>
+        +String userId
+        +String vendorId
+        +allStores(String userId)$ InventoryScope
+        +ownStore(String userId, String vendorId)$ InventoryScope
+        +coversAllStores() boolean
+        +covers(InventoryItem item) boolean
+        +vendorFilter(String requestedVendorId) String
     }
 
     class InventoryItemRepository {
@@ -130,11 +138,11 @@ classDiagram
         +releaseExpired() Mono~Void~
     }
 
-    VendorInventoryController --> VendorContextService
-    VendorInventoryController --> InventoryService
-    VendorInventoryController --> StockMovementService
-    AdminInventoryController --> InventoryService
-    AdminInventoryController --> StockMovementService
+    InventoryController --> InventoryAccessService
+    InventoryController --> InventoryService
+    InventoryController --> StockMovementService
+    InventoryAccessService --> StoreContextService
+    InventoryAccessService ..> InventoryScope
     InternalInventoryController --> InventoryService
     InternalInventoryController --> StockReturnService
     InternalReservationController --> ReservationService
@@ -160,12 +168,12 @@ classDiagram
     StockMovementService --> InventoryQueryRepository
     LowStockService --> StockUpdateRepository
     LowStockService --> NotificationClient
-    VendorContextService --> VendorClient
+    StoreContextService --> VendorClient
 ```
 
 > `ReservationResult` is a small internal record `(ReservationDto reservation, boolean created)` so the controller can pick `201` (new) or `200` (idempotent replay). `StockSnapshot` is `(String productId, String vendorId, int available, int reserved)`. `MovementFilter` is `(StockMovementType type, Instant from, Instant to)` bound from query parameters.
 >
-> **Method security:** `AdminInventoryController.list` and `.movements` carry `@PreAuthorize("hasAuthority('inventory:read')")` (permission, not role; see [07-roles-and-permissions.md §3](../01-cross-cutting/07-roles-and-permissions.md#3-permission-catalog-master-list)). `VendorInventoryController` keeps `@PreAuthorize("hasRole('VENDOR')")`. `SecurityConfig` keeps `/api/v1/admin/**` at `.authenticated()` and `/api/v1/vendor/**` at `hasRole("VENDOR")`.
+> **Access control:** there is no method security in this service and no role-specific controller (an ArchUnit rule forbids controllers named `Admin*` or `Vendor*`). `InventoryController` serves everyone under `/api/inventory`. Reads (`list`, `get`, `movements`) are guarded by gateway rule `inventory-read` (`inventory:read` or `store:manage`); writes (`restock`, `adjust`, `updateThreshold`) by gateway rule `inventory-write` (`store:manage`). Permissions, not roles; see [07-roles-and-permissions.md §3](../01-cross-cutting/07-roles-and-permissions.md#3-permission-catalog-master-list). `InventoryAccessService` turns the forwarded permissions into an `InventoryScope`: `inventory:read` → every store (wins when the caller holds both); otherwise `store:manage` → the caller's own store via `StoreContextService` (else `403 FORBIDDEN`). Writes always use the own-store scope. `store:manage` is not in the `Permission` enum; it is the constant `StorePermissions.STORE_MANAGE`. `SecurityConfig` uses `anyExchange().permitAll()` and validates no token; the gateway sets the caller's identity and effective permissions in the `X-User-*` headers, which `GatewayUserFilter` turns into the `CurrentUser` read through `CurrentUserResolver` (§1.4).
 
 ### 1.2 Entities, DTOs and exceptions
 
@@ -318,6 +326,77 @@ classDiagram
 
 Reactive `@Transactional` works on methods returning `Mono`/`Flux` with the `R2dbcTransactionManager`. Do **not** call a `@Transactional` method of the same bean through `this` (proxy bypass); use `TransactionalOperator` for per‑item transactions inside one bean.
 
+### 1.4 Security: identity from gateway headers
+
+```mermaid
+classDiagram
+    direction LR
+
+    class SecurityConfig {
+        <<Configuration>>
+        +securityWebFilterChain(ServerHttpSecurity http, ShopSecurity shopSecurity) SecurityWebFilterChain
+    }
+    class ShopSecurity {
+        +statelessGatewayTrust(ServerHttpSecurity http) ServerHttpSecurity
+    }
+    class GatewayUserFilter {
+        <<WebFilter>>
+        +filter(ServerWebExchange exchange, WebFilterChain chain) Mono~Void~
+        +currentUser(HttpHeaders headers)$ Optional~CurrentUser~
+        +parseList(String header)$ Set~String~
+    }
+    class GatewayAuthentication {
+        <<AbstractAuthenticationToken>>
+        +getPrincipal() CurrentUser
+        +getName() String
+        +authorities(CurrentUser user)$ Set~GrantedAuthority~
+    }
+    class InternalHeaders {
+        <<final>>
+        +USER_ID$ String
+        +USER_EMAIL$ String
+        +USER_NAME$ String
+        +USER_ROLES$ String
+        +USER_PERMISSIONS$ String
+    }
+    class CurrentUser {
+        <<record>>
+        +String userId
+        +String email
+        +String name
+        +Set~String~ roles
+        +Set~String~ permissions
+        +hasPermission(Permission permission) boolean
+        +isAdmin() boolean
+        +isVendor() boolean
+    }
+    class CurrentUserResolver {
+        +currentUser() Mono~CurrentUser~
+        +optionalCurrentUser() Mono~CurrentUser~
+        +currentUserId() Mono~String~
+        +permissions() Mono~Set~String~~
+        +hasPermission(Permission permission) Mono~Boolean~
+    }
+    class InternalWebClientFactory {
+        +create(String baseUrl) WebClient
+        +create(String baseUrl, Duration responseTimeout) WebClient
+    }
+
+    SecurityConfig --> ShopSecurity
+    ShopSecurity --> GatewayUserFilter : addFilterAt AUTHENTICATION
+    GatewayUserFilter ..> InternalHeaders
+    GatewayUserFilter ..> GatewayAuthentication : creates
+    GatewayAuthentication --> CurrentUser
+    CurrentUserResolver ..> CurrentUser
+    InventoryAccessService --> CurrentUserResolver
+    InternalWebClientFactory ..> GatewayAuthentication : forwards X-User-Id
+```
+
+- `GatewayUserFilter` reads `X-User-Id` (trimmed, required), `X-User-Email` / `X-User-Name` (URL-decoded UTF-8, blank → `null`), `X-User-Roles` and `X-User-Permissions` (comma-split). No `X-User-Id` → no authentication is set, so `X-User-Permissions` alone is ignored and `CurrentUserResolver.currentUser()` fails with `401 UNAUTHORIZED`.
+- Authorities are `ROLE_<role>`; no endpoint checks them. Permissions come only from `X-User-Permissions`.
+- The security context is never stored (`NoOpServerSecurityContextRepository`); CSRF, HTTP Basic, form login and logout are disabled.
+- `InternalWebClientFactory` adds `X-Correlation-Id` and, only when the current authentication is a `GatewayAuthentication`, `X-User-Id` to outgoing calls (connect timeout 1 s, default response timeout 3 s). No token is sent.
+
 ## 2. DTO catalog
 
 ### 2.1 Requests (`dto/request`)
@@ -373,7 +452,7 @@ public record UpdateThresholdRequest(
 
 | Record | Fields | Used by |
 |---|---|---|
-| `InventoryResponse` | `productId`, `vendorId`, `availableQuantity`, `reservedQuantity`, `lowStockThreshold`, `lowStock` (bool, `available <= threshold`), `updatedAt` | Vendor + admin endpoints |
+| `InventoryResponse` | `productId`, `vendorId`, `availableQuantity`, `reservedQuantity`, `lowStockThreshold`, `lowStock` (bool, `available <= threshold`), `updatedAt` | `/api/inventory` list and get, for both scopes (same shape for staff and shop owners) |
 | `StockMovementResponse` | `id`, `productId`, `type`, `quantityDelta`, `reservedDelta`, `availableAfter`, `reservedAfter`, `referenceType`, `referenceId`, `note`, `performedBy`, `createdAt` | Movement endpoints |
 | `InventoryDto` | `productId`, `vendorId`, `availableQuantity`, `reservedQuantity`, `lowStockThreshold` | Internal create (contract §5.4) |
 | `AvailabilityDto` | `productId`, `availableQuantity`, `inStock` (`available > 0`) | Internal availability |
@@ -386,14 +465,14 @@ public record UpdateThresholdRequest(
 
 | Record | Fields | Remote endpoint |
 |---|---|---|
-| `VendorSummaryDto` | `id`, `userId`, `storeName`, `status` | `GET /internal/v1/vendors/by-user/{userId}` |
-| `NotificationRequestDto` | `recipientType`, `recipientId`, `type`, `title`, `message`, `channels`, `referenceType`, `referenceId` | `POST /internal/v1/notifications` |
+| `VendorSummaryDto` | `id`, `userId`, `storeName`, `status` | `GET /internal/vendors/by-user/{userId}` |
+| `NotificationRequestDto` | `recipientType`, `recipientId`, `type`, `title`, `message`, `channels`, `referenceType`, `referenceId` | `POST /internal/notifications` |
 
 Client DTOs are local copies. Never import classes from another service.
 
 ## 3. Exceptions
 
-All extend `ShopException` (shopmcp-common) and are rendered as RFC 9457 Problem Details by `GlobalExceptionHandler`.
+All extend `ShopException` (the service's `exception` package) and are rendered as RFC 9457 Problem Details by `GlobalExceptionHandler`.
 
 | Exception | Code | HTTP | Thrown when |
 |---|---|---|---|
@@ -404,7 +483,7 @@ All extend `ShopException` (shopmcp-common) and are rendered as RFC 9457 Problem
 | `ReservationNotFoundException` | `RESERVATION_NOT_FOUND` | 404 | Unknown `reservationId`; returns for an `orderId` without reservation |
 | `ReservationNotActiveException` | `RESERVATION_NOT_ACTIVE` | 409 | Commit on `RELEASED`/`EXPIRED`; release on `COMMITTED`; returns when the reservation is not `COMMITTED` |
 | `VendorNotActiveException` | `VENDOR_NOT_ACTIVE` | 403 | Caller's vendor is not `APPROVED` or has no vendor profile |
-| `DownstreamUnavailableException` (common) | `DOWNSTREAM_UNAVAILABLE` | 503 | vendor-service down / circuit open (vendor endpoints) |
+| `DownstreamUnavailableException` (common) | `DOWNSTREAM_UNAVAILABLE` | 503 | vendor-service down / circuit open (own-store callers of `/api/inventory`) |
 | `DownstreamTimeoutException` (common) | `DOWNSTREAM_TIMEOUT` | 504 | vendor-service timed out after retries |
 | Bean Validation (common handler) | `VALIDATION_FAILED` | 400 | Request DTO constraint violation, `from > to`, duplicate productIds |
 

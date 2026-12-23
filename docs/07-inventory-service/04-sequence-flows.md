@@ -11,7 +11,7 @@ sequenceDiagram
     participant IS as inventory-service
     participant DB as inventory_db
 
-    OS->>IS: POST /internal/v1/inventory/reservations {orderId, items[P2 x1, P1 x2], ttlMinutes 15}
+    OS->>IS: POST /internal/inventory/reservations {orderId, items[P2 x1, P1 x2], ttlMinutes 15}
     IS->>IS: validate (distinct productIds, 1..50 items)
     IS->>DB: BEGIN
     IS->>DB: SELECT * FROM stock_reservations WHERE order_id = ?
@@ -47,7 +47,7 @@ sequenceDiagram
     participant IS as inventory-service
     participant DB as inventory_db
 
-    OS->>IS: POST /internal/v1/inventory/reservations {orderId, items[P1 x2, P2 x5]}
+    OS->>IS: POST /internal/inventory/reservations {orderId, items[P1 x2, P2 x5]}
     IS->>DB: BEGIN
     IS->>DB: SELECT reservation by order_id
     DB-->>IS: none
@@ -87,7 +87,7 @@ sequenceDiagram
     participant DB as inventory_db
 
     Note over OS,IS: First call succeeded, but the 201 response was lost (timeout). order-service retries.
-    OS->>IS: POST /internal/v1/inventory/reservations {orderId O1, ...} (retry)
+    OS->>IS: POST /internal/inventory/reservations {orderId O1, ...} (retry)
     IS->>DB: SELECT * FROM stock_reservations WHERE order_id = O1
     alt reservation exists
         DB-->>IS: row (any status) + items
@@ -118,7 +118,7 @@ sequenceDiagram
     participant DB as inventory_db
     participant NS as notification-service
 
-    OS->>IS: POST /internal/v1/inventory/reservations/{id}/commit
+    OS->>IS: POST /internal/inventory/reservations/{id}/commit
     IS->>DB: BEGIN, SELECT reservation by id
     alt not found
         IS-->>OS: 404 RESERVATION_NOT_FOUND
@@ -142,7 +142,7 @@ sequenceDiagram
             loop each product (after tx, async)
                 IS->>DB: UPDATE low_stock_notified=TRUE WHERE product_id=? AND NOT notified AND available ≤ threshold
                 opt 1 row (became low)
-                    IS--)NS: POST /internal/v1/notifications LOW_STOCK (fire-and-forget)
+                    IS--)NS: POST /internal/notifications LOW_STOCK (fire-and-forget)
                 end
             end
         end
@@ -163,7 +163,7 @@ sequenceDiagram
     participant IS as inventory-service
     participant DB as inventory_db
 
-    OS->>IS: POST /internal/v1/inventory/reservations/{id}/release
+    OS->>IS: POST /internal/inventory/reservations/{id}/release
     IS->>DB: BEGIN, SELECT reservation by id
     alt not found
         IS-->>OS: 404 RESERVATION_NOT_FOUND
@@ -237,7 +237,7 @@ sequenceDiagram
     participant IS as inventory-service
     participant DB as inventory_db
 
-    OS->>IS: POST /internal/v1/inventory/returns {orderId, items[P1 x2, P3 x1]}
+    OS->>IS: POST /internal/inventory/returns {orderId, items[P1 x2, P3 x1]}
     IS->>DB: SELECT reservation WHERE order_id = ? (+ items)
     alt no reservation
         IS-->>OS: 404 RESERVATION_NOT_FOUND
@@ -272,24 +272,26 @@ sequenceDiagram
 - `returnedItems` counts newly **and** previously returned lines, so retries get the same response.
 - order-service calls returns **after** the refund succeeds and may retry on timeout.
 
-## 8. Vendor restock + low‑stock notification (adjust path)
+## 8. Shop owner restock + low‑stock notification (adjust path)
 
 ```mermaid
 sequenceDiagram
     autonumber
-    actor V as Vendor (Rohit Sharma)
+    actor V as Shop owner (Rohit Sharma)
     participant GW as api-gateway
     participant IS as inventory-service
     participant VS as vendor-service
     participant DB as inventory_db
     participant NS as notification-service
 
-    V->>GW: PUT /api/v1/vendor/inventory/{P2}/adjust {availableQuantity 3, reason} (JWT)
-    GW->>IS: forward (JWT validated)
-    IS->>IS: JWT valid, ROLE_VENDOR present
+    V->>GW: PUT /api/inventory/{P2}/adjust {availableQuantity 3, reason} (Bearer ID token)
+    GW->>GW: validate token, session check, gateway rule inventory-write (store:manage present)
+    GW->>IS: forward (client X-User-* stripped; X-User-Id, X-User-Roles, X-User-Permissions store:manage)
+    IS->>IS: GatewayUserFilter: CurrentUser from headers, caller userId = X-User-Id (none → 401 UNAUTHORIZED)
+    IS->>IS: InventoryAccessService.writeScope(): store:manage present, else 403 FORBIDDEN
     IS->>IS: vendor cache lookup (userId)
     alt cache miss
-        IS->>VS: GET /internal/v1/vendors/by-user/{userId}
+        IS->>VS: GET /internal/vendors/by-user/{userId}
         alt vendor-service down
             IS-->>V: 503 DOWNSTREAM_UNAVAILABLE
         else 404 or status not APPROVED
@@ -300,7 +302,7 @@ sequenceDiagram
         end
     end
     IS->>DB: BEGIN, SELECT ... FROM inventory_items WHERE product_id=P2 AND vendor_id=? FOR UPDATE
-    alt no row
+    alt no row, or the product belongs to another store
         IS-->>V: 404 INVENTORY_NOT_FOUND
     else new value equals current
         IS-->>V: 400 INVALID_STOCK_ADJUSTMENT
@@ -310,7 +312,7 @@ sequenceDiagram
         IS->>DB: COMMIT
         IS->>DB: UPDATE low_stock_notified=TRUE WHERE product_id=P2 AND NOT notified AND available ≤ threshold
         alt 1 row (just became low)
-            IS--)NS: POST /internal/v1/notifications {VENDOR, 9b2d.., LOW_STOCK, "Low stock alert"}
+            IS--)NS: POST /internal/notifications {VENDOR, 9b2d.., LOW_STOCK, "Low stock alert"}
             Note over IS,NS: subscribe() on a separate chain, errors logged at WARN, never affect the response
         else 0 rows (not low, or already notified)
             IS->>DB: UPDATE low_stock_notified=FALSE WHERE available > threshold
@@ -319,7 +321,7 @@ sequenceDiagram
     end
 ```
 
-Restock follows the same path with an atomic `available = available + q` instead of `SELECT … FOR UPDATE`, a `RESTOCK` movement, and usually ends in the "reset flag" branch.
+Restock (`POST /api/inventory/{productId}/restock`) and threshold (`PATCH /api/inventory/{productId}/threshold`) follow the same path (gateway rule `inventory-write`, own store only). Restock uses an atomic `available = available + q` instead of `SELECT … FOR UPDATE`, a `RESTOCK` movement, and usually ends in the "reset flag" branch.
 
 **Notes**
 - `LOW_STOCK` is sent **at most once per dip**: the conditional flag update returns 1 row to exactly one caller, even under concurrency. The flag resets when stock rises above the threshold.
@@ -336,7 +338,7 @@ sequenceDiagram
     participant IS as inventory-service
     participant DB as inventory_db
 
-    PS->>IS: POST /internal/v1/inventory {productId, vendorId, initialQuantity 50, lowStockThreshold 5}
+    PS->>IS: POST /internal/inventory {productId, vendorId, initialQuantity 50, lowStockThreshold 5}
     IS->>DB: BEGIN, SELECT 1 FROM inventory_items WHERE product_id = ?
     alt exists
         IS-->>PS: 409 INVENTORY_ALREADY_EXISTS
@@ -367,7 +369,7 @@ sequenceDiagram
     participant IS as inventory-service
     participant DB as inventory_db
 
-    C->>IS: POST /internal/v1/inventory/availability {productIds [P1, P2, P9]}
+    C->>IS: POST /internal/inventory/availability {productIds [P1, P2, P9]}
     IS->>IS: validate (1..100), de-duplicate
     IS->>DB: SELECT product_id, available_quantity FROM inventory_items WHERE product_id IN (P1, P2, P9)
     DB-->>IS: rows for P1, P2 (P9 unknown)
@@ -422,3 +424,43 @@ stateDiagram-v2
     NOTIFIED --> NOTIFIED : more sales while still low (no new notification)
     NOTIFIED --> OK : available rises above threshold (restock, adjust, release, expiry, return, threshold lowered)
 ```
+
+## 13. Scoped read: staff and shop owner on the same endpoint
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor A as Staff (inventory:read)
+    actor V as Shop owner (store:manage)
+    participant GW as api-gateway
+    participant IS as inventory-service
+    participant VS as vendor-service
+    participant DB as Firestore
+
+    A->>GW: GET /api/inventory/{P2} (Bearer ID token)
+    GW->>GW: validate token, session check, gateway rule inventory-read (inventory:read present)
+    GW->>IS: forward (X-User-Id, X-User-Roles, X-User-Permissions inventory:read)
+    IS->>IS: GatewayUserFilter → CurrentUser; readScope() = all stores (no vendor-service call)
+    IS->>DB: read inventory_items/P2
+    IS-->>A: 200 InventoryResponse (any store)
+
+    V->>GW: GET /api/inventory/{P2} (Bearer ID token)
+    GW->>GW: validate token, session check, gateway rule inventory-read (store:manage present)
+    GW->>IS: forward (X-User-Id, X-User-Roles, X-User-Permissions store:manage)
+    IS->>IS: GatewayUserFilter → CurrentUser
+    IS->>VS: GET /internal/vendors/by-user/{userId} (cached 60 s; headers X-User-Id, X-Correlation-Id, no token)
+    VS-->>IS: {id 9b2d.., status APPROVED}
+    IS->>IS: readScope() = own store 9b2d..
+    IS->>DB: read inventory_items/P2
+    alt P2.vendorId = 9b2d..
+        IS-->>V: 200 InventoryResponse
+    else another store
+        IS-->>V: 404 INVENTORY_NOT_FOUND
+    end
+```
+
+**Notes**
+- `GET /api/inventory` and `GET /api/inventory/{productId}/movements` resolve the scope the same way. For `GET /api/inventory`, the `vendorId` query filter is honoured for `inventory:read` callers and ignored for own-store callers (always their own store).
+- A caller holding both `inventory:read` and `store:manage` reads every store; writes still go through the own-store path of flow 8.
+- Both scopes get the same response records; there are no staff-only fields.
+- inventory-service validates no token. It trusts the `X-User-*` headers because only the gateway (which strips client-sent copies) and the other services can reach it (`server.address: 127.0.0.1`, or a private container network). `X-User-Permissions` without `X-User-Id` is ignored.

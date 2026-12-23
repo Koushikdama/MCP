@@ -1,0 +1,36 @@
+server:
+  port: 8085
+  address: 127.0.0.1
+
+spring:
+  application:
+    name: cart-service
+  jackson:
+    default-property-inclusion: non_null
+
+shopmcp:
+  firebase:
+    project-id: cart-service-fef02
+    credentials-path: secrets/cart-service.json
+  services:
+    product-service: http://localhost:8083
+    inventory-service: http://localhost:8084
+  cart:
+    max-lines: 50
+    max-quantity-per-line: 10
+    downstream-timeout: 2s
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,prometheus
+  endpoint:
+    health:
+      probes:
+        enabled: true
+
+springdoc:
+  paths-to-exclude: /internal/**
+  swagger-ui:
+    path: /swagger-ui.html

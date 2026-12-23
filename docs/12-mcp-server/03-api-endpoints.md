@@ -177,7 +177,7 @@ All 37 tools are listed to every authenticated caller (no `nextCursor`, the list
   "name":"search_products",
   "arguments":{"query":"wireless earbuds","maxPrice":2000,"sort":"PRICE_ASC","size":3}}}
 ```
-Gateway call made by the tool: `GET http://localhost:8080/api/v1/products?q=wireless%20earbuds&maxPrice=2000&sort=price,asc&page=0&size=3` with the same `Authorization` and `X-Correlation-Id`.
+Gateway call made by the tool: `GET http://localhost:8080/api/products?q=wireless%20earbuds&maxPrice=2000&sort=price,asc&page=0&size=3` with the same `Authorization` and `X-Correlation-Id`.
 ```json
 {"jsonrpc":"2.0","id":3,"result":{"isError":false,"content":[{"type":"text",
   "text":"{\"total\":7,\"page\":0,\"hasMore\":true,\"items\":[{\"productId\":\"9b2f6c1e-3a47-4d2b-8f0e-1c5a7d9e2b31\",\"name\":\"Boat Airdopes 141\",\"price\":1299.00,\"currency\":\"INR\",\"inStock\":true,\"store\":\"Acme Audio\",\"category\":\"Earbuds\"},{\"productId\":\"4e8a1d22-7b6c-4f19-a3d5-6c2e9f0b8a47\",\"name\":\"Noise Buds VS104\",\"price\":1499.00,\"currency\":\"INR\",\"inStock\":true,\"store\":\"SoundKart\",\"category\":\"Earbuds\"},{\"productId\":\"c3d7e9f1-2a4b-4c6d-8e0f-1a3b5c7d9e2f\",\"name\":\"realme Buds T110\",\"price\":1799.00,\"currency\":\"INR\",\"inStock\":false,\"store\":\"Gadget Bazaar\",\"category\":\"Earbuds\"}]}"}]}}

@@ -7,7 +7,8 @@ The full diagram is split into four views so each stays readable:
 1. [Web layer → services](#11-web-layer-to-services)
 2. [Services → repositories, clients, security](#12-services-to-repositories-clients-and-security)
 3. [Entities and enums](#13-entities-and-enums)
-4. [Exceptions](#3-exceptions)
+4. [Security (gateway trust)](#16-security-gateway-trust)
+5. [Exceptions](#3-exceptions)
 
 ## 1. Layered class diagram
 
@@ -17,12 +18,12 @@ The full diagram is split into four views so each stays readable:
 classDiagram
     direction LR
 
-    class AuthController {
+    class InternalAuthController {
         <<RestController>>
-        +signup(SignupRequest req) Mono~ResponseEntity~UserResponse~~
-        +signin(SigninRequest req, ServerHttpRequest http) Mono~TokenResponse~
-        +refresh(RefreshTokenRequest req, ServerHttpRequest http) Mono~TokenResponse~
-        +signout(SignoutRequest req) Mono~Void~
+        +createAccount(SignupRequest req) Mono~UserResponse~
+        +establishSession(SessionRequest req) Mono~SessionResponse~
+        +sessionStatus(String userId) Mono~SessionStatusResponse~
+        +revokeSessions(String userId) Mono~Void~
     }
     class UserController {
         <<RestController>>
@@ -38,23 +39,23 @@ classDiagram
         +delete(String addressId) Mono~Void~
         +makeDefault(String addressId) Mono~AddressResponse~
     }
-    class AdminUserController {
+    class UserManagementController {
         <<RestController>>
-        +list(AdminUserSearchRequest query) Mono~PageResponse~AdminUserSummaryResponse~~
-        +get(String userId) Mono~AdminUserDetailResponse~
-        +updateStatus(String userId, UpdateUserStatusRequest req) Mono~AdminUserDetailResponse~
-        +changeRole(String userId, UpdateUserRoleRequest req) Mono~AdminUserDetailResponse~
+        +list(UserSearchRequest query) Mono~PageResponse~ManagedUserSummaryResponse~~
+        +get(String userId) Mono~ManagedUserDetailResponse~
+        +updateStatus(String userId, UpdateUserStatusRequest req) Mono~ManagedUserDetailResponse~
+        +changeRole(String userId, UpdateUserRoleRequest req) Mono~ManagedUserDetailResponse~
     }
-    class AdminRoleController {
+    class RoleController {
         <<RestController>>
         +list(RoleSearchRequest query) Mono~PageResponse~RoleResponse~~
         +get(String roleId) Mono~RoleResponse~
         +create(CreateRoleRequest req) Mono~ResponseEntity~RoleResponse~~
         +update(String roleId, UpdateRoleRequest req) Mono~RoleResponse~
         +delete(String roleId) Mono~ResponseEntity~Void~~
-        +listUsers(String roleId, RoleHolderSearchRequest query) Mono~PageResponse~AdminUserSummaryResponse~~
+        +listUsers(String roleId, RoleHolderSearchRequest query) Mono~PageResponse~ManagedUserSummaryResponse~~
     }
-    class AdminPermissionController {
+    class PermissionController {
         <<RestController>>
         +list() Flux~PermissionResponse~
     }
@@ -65,24 +66,22 @@ classDiagram
         +changeRole(String userId, ChangeRoleRequest req, String xUserId) Mono~UserSummaryResponse~
         +listAdmins() Flux~UserSummaryResponse~
     }
-    class JwksController {
-        <<RestController>>
-        +jwks() Mono~ResponseEntity~Map~~
-    }
     class ClientInfoExtractor {
         <<Component>>
         +extract(ServerHttpRequest http) ClientInfo
     }
     class CurrentUserResolver {
-        <<shopmcp-common>>
+        <<support>>
         +currentUser() Mono~CurrentUser~
+        +permissions() Mono~Set~String~~
+        +hasPermission(Permission permission) Mono~Boolean~
     }
 
     class AuthService {
         +signup(SignupRequest req) Mono~UserResponse~
-        +signin(SigninRequest req, ClientInfo client) Mono~TokenResponse~
-        +refresh(String rawToken, ClientInfo client) Mono~TokenResponse~
-        +signout(String userId, String rawToken) Mono~Void~
+        +establishSession(SessionRequest req) Mono~SessionResponse~
+        +sessionStatus(String userId) Mono~SessionStatusResponse~
+        +revokeSessions(String userId) Mono~Void~
     }
     class UserService {
         +getProfile(String userId) Mono~UserResponse~
@@ -96,13 +95,13 @@ classDiagram
         +delete(String userId, String addressId) Mono~Void~
         +makeDefault(String userId, String addressId) Mono~AddressResponse~
     }
-    class AdminUserService {
-        +search(AdminUserSearchRequest query) Mono~PageResponse~AdminUserSummaryResponse~~
-        +getDetail(String userId) Mono~AdminUserDetailResponse~
-        +updateStatus(CurrentUser actor, String userId, UpdateUserStatusRequest req) Mono~AdminUserDetailResponse~
+    class UserManagementService {
+        +search(UserSearchRequest query) Mono~PageResponse~ManagedUserSummaryResponse~~
+        +getDetail(String userId) Mono~ManagedUserDetailResponse~
+        +updateStatus(CurrentUser actor, String userId, UpdateUserStatusRequest req) Mono~ManagedUserDetailResponse~
     }
     class RoleAssignmentService {
-        +changeUserRole(CurrentUser admin, String userId, UpdateUserRoleRequest req) Mono~AdminUserDetailResponse~
+        +changeUserRole(CurrentUser admin, String userId, UpdateUserRoleRequest req) Mono~ManagedUserDetailResponse~
         +changeVendorRole(String userId, ChangeRoleRequest req, String actorId) Mono~UserSummaryResponse~
     }
     class RoleService {
@@ -112,33 +111,27 @@ classDiagram
         +create(CurrentUser admin, CreateRoleRequest req) Mono~RoleResponse~
         +update(CurrentUser admin, String roleId, UpdateRoleRequest req) Mono~RoleResponse~
         +delete(CurrentUser admin, String roleId) Mono~Void~
-        +holders(String roleId, RoleHolderSearchRequest query) Mono~PageResponse~AdminUserSummaryResponse~~
+        +holders(String roleId, RoleHolderSearchRequest query) Mono~PageResponse~ManagedUserSummaryResponse~~
     }
     class InternalUserService {
         +getSummary(String userId) Mono~UserSummaryResponse~
         +getAddress(String userId, String addressId) Mono~InternalAddressResponse~
         +listActiveAdmins() Flux~UserSummaryResponse~
     }
-    class JwksService {
-        +publicJwkSet() Map
-    }
 
-    AuthController --> AuthService
-    AuthController --> ClientInfoExtractor
-    AuthController --> CurrentUserResolver
+    InternalAuthController --> AuthService
     UserController --> UserService
     UserController --> CurrentUserResolver
     AddressController --> AddressService
     AddressController --> CurrentUserResolver
-    AdminUserController --> AdminUserService
-    AdminUserController --> RoleAssignmentService
-    AdminUserController --> CurrentUserResolver
-    AdminRoleController --> RoleService
-    AdminRoleController --> CurrentUserResolver
-    AdminPermissionController --> RoleService
+    UserManagementController --> UserManagementService
+    UserManagementController --> RoleAssignmentService
+    UserManagementController --> CurrentUserResolver
+    RoleController --> RoleService
+    RoleController --> CurrentUserResolver
+    PermissionController --> RoleService
     InternalUserController --> InternalUserService
     InternalUserController --> RoleAssignmentService
-    JwksController --> JwksService
 ```
 
 ### 1.2 Services to repositories, clients and security
@@ -150,22 +143,18 @@ classDiagram
     class AuthService
     class UserService
     class AddressService
-    class AdminUserService
+    class UserManagementService
     class InternalUserService
     class RoleService
     class RoleAssignmentService
-    class JwksService
-    class AdminBootstrapService {
+    class BootstrapService {
         +bootstrap() Mono~BootstrapResult~
     }
-    class AdminBootstrapRunner {
+    class BootstrapRunner {
         <<ApplicationRunner>>
         +run(ApplicationArguments args) void
     }
 
-    class TokenService {
-        +createAccessToken(User user, UserAuthorities authorities) IssuedAccessToken
-    }
     class PermissionResolver {
         <<Component>>
         +resolve(Set~String~ roleNames) Mono~UserAuthorities~
@@ -274,21 +263,6 @@ classDiagram
         <<WebClient>>
         +send(NotificationRequestDto req) Mono~NotificationAcceptedDto~
     }
-    class SigningKeyStore {
-        <<Component>>
-        +activeKey() RSAKey
-        +publicJwkSet() JWKSet
-        +jwkSource() JWKSource
-    }
-    class RsaKeyLoader {
-        +loadPrivateKey(Path pem) RSAPrivateKey
-        +loadPublicKey(Path pem) RSAPublicKey
-    }
-    class JwtConfig {
-        <<Configuration>>
-        +jwtEncoder(SigningKeyStore keys) JwtEncoder
-        +jwtDecoder(SigningKeyStore keys, JwtProperties props) ReactiveJwtDecoder
-    }
     class RefreshTokenCleanupJob {
         <<Scheduled>>
         +purge() void
@@ -297,10 +271,10 @@ classDiagram
     UserRepository ..|> UserRepositoryCustom
 
     AuthService --> UserRepository
-    AuthService --> PasswordService
-    AuthService --> TokenService
-    AuthService --> RefreshTokenService
-    AuthService --> UserAuthorityLoader
+    AuthService --> FirebaseIdentityClient
+    AuthService --> PasswordPolicy
+    AuthService --> PermissionResolver
+    AuthService --> ClaimsSynchronizer
     AuthService --> NotificationPublisher
     UserService --> UserRepository
     UserService --> PasswordService
@@ -308,15 +282,15 @@ classDiagram
     UserService --> RefreshTokenService
     AddressService --> AddressRepository
     AddressService --> UserRepository
-    AdminUserService --> UserRepository
-    AdminUserService --> UserAuthorityLoader
-    AdminUserService --> AddressRepository
-    AdminUserService --> RefreshTokenService
+    UserManagementService --> UserRepository
+    UserManagementService --> UserAuthorityLoader
+    UserManagementService --> AddressRepository
+    UserManagementService --> RefreshTokenService
     RoleAssignmentService --> UserRepository
     RoleAssignmentService --> RoleRepository
     RoleAssignmentService --> UserAuthorityLoader
     RoleAssignmentService --> RoleAuditWriter
-    RoleAssignmentService --> AdminUserService : builds detail response
+    RoleAssignmentService --> UserManagementService : builds detail response
     RoleService --> RoleRepository
     RoleService --> RolePermissionRepository
     RoleService --> UserRoleRepository
@@ -327,21 +301,17 @@ classDiagram
     InternalUserService --> UserRepository
     InternalUserService --> AddressRepository
     InternalUserService --> UserAuthorityLoader
-    AdminBootstrapRunner --> AdminBootstrapService
-    AdminBootstrapService --> UserRepository
-    AdminBootstrapService --> UserAuthorityLoader
-    AdminBootstrapService --> RoleAuditWriter
-    AdminBootstrapService --> PasswordService
+    BootstrapRunner --> BootstrapService
+    BootstrapService --> UserRepository
+    BootstrapService --> UserAuthorityLoader
+    BootstrapService --> RoleAuditWriter
+    BootstrapService --> PasswordService
     UserAuthorityLoader --> UserRoleRepository
     UserAuthorityLoader --> PermissionResolver
     PermissionResolver --> RolePermissionRepository
     RoleAuditWriter --> RoleAuditRepository
     RefreshTokenService --> RefreshTokenRepository
     NotificationPublisher --> NotificationClient
-    TokenService --> JwtConfig : uses JwtEncoder
-    JwksService --> SigningKeyStore
-    JwtConfig --> SigningKeyStore
-    SigningKeyStore --> RsaKeyLoader
     RefreshTokenCleanupJob --> RefreshTokenService
 ```
 
@@ -454,7 +424,7 @@ classDiagram
         +assignableViaAdminApi() boolean
     }
     class Permission {
-        <<enumeration shopmcp-common>>
+        <<enumeration>>
         USERS_READ
         USERS_MANAGE
         VENDORS_READ
@@ -533,19 +503,17 @@ classDiagram
 | Type | Package | Fields | Purpose |
 |---|---|---|---|
 | `ClientInfo` | `dto` | `userAgent`, `ipAddress` | Built by `ClientInfoExtractor` from `User-Agent` and the first `X-Forwarded-For` hop (else remote address). Keeps HTTP types out of services |
-| `IssuedAccessToken` | `service` | `token`, `jti`, `expiresAt` | Result of `TokenService.createAccessToken` |
 | `IssuedRefreshToken` | `service` | `rawToken`, `entity` | Raw value is returned to the client once and never stored |
 | `UserSearchCriteria` | `repository` | `search`, `role` (any role name), `status`, `sortColumn`, `sortDirection` | Validated, whitelisted input for the admin search SQL. Also used by `RoleService.holders` with `role` fixed |
-| `UserAuthorities` | `service` | `roles: List<String>` (sorted: system roles in enum order, then custom A→Z), `permissions: List<String>` (sorted A→Z) | Output of `PermissionResolver.resolve`. Input of `TokenService` and every `UserMapper` method |
+| `UserAuthorities` | `service` | `roles: List<String>` (sorted: system roles in enum order, then custom A→Z), `permissions: List<String>` (sorted A→Z) | Output of `PermissionResolver.resolve`. Input of every `UserMapper` method |
 | `RoleSearchCriteria` | `repository` | `type` (`SYSTEM`/`CUSTOM`/null), `search`, `sortColumn`, `sortDirection` | Whitelisted input for the role list SQL (`name → name`, `createdAt → created_at`) |
 | `RoleCount` / `RolePermissionRow` | `repository` | `role, count` / `roleName, permission` | Row types of the grouped count and of the name‑keyed permission query |
-| `BootstrapResult` | `service` | enum `CREATED`, `PROMOTED`, `SKIPPED_ADMIN_EXISTS`, `SKIPPED_NOT_CONFIGURED`, `SKIPPED_WEAK_PASSWORD` | Logged by `AdminBootstrapRunner` |
+| `BootstrapResult` | `service` | enum `CREATED`, `PROMOTED`, `SKIPPED_ADMIN_EXISTS`, `SKIPPED_NOT_CONFIGURED`, `SKIPPED_WEAK_PASSWORD` | Logged by `BootstrapRunner` |
 
 ### 1.5 Key implementation notes
 
 | Class | Note |
 |---|---|
-| `TokenService` | `jwtEncoder.encode(JwtEncoderParameters.from(JwsHeader.with(SignatureAlgorithm.RS256).keyId(kid).build(), claims))`. Claims: `iss`, `aud` (list with `shopmcp-api`), `sub`, `email`, `name`, `roles` and `permissions` (both from `UserAuthorities`, sorted), `iat`, `exp = iat + 15 min`, `jti = UUID`. `permissions` is always present (`[]` for plain customers). RSA signing is ~1 ms, so it runs inline |
 | `PermissionResolver` | `resolve(roles)`: if `roles` contains `ADMIN` → `permissions = Permission.values()` (all, **not** read from DB). Otherwise the sorted union of `permissionsOfRole(r)` for each custom role (`USER` / `VENDOR` contribute nothing and are never looked up). `permissionsOfRole` reads a Caffeine `AsyncCache<String, Set<Permission>>` (`expireAfterWrite = shopmcp.roles.permission-cache-ttl`, default 60 s, max 100 entries); misses for several roles load in **one** query `SELECT r.name, rp.permission FROM roles r LEFT JOIN role_permissions rp ON rp.role_id = r.id WHERE r.name IN (…)`. A DB value that is no longer in the enum (permission removed in a later release) is skipped with a WARN. `invalidate(name)` is called by `RoleService` **after commit** of an update or delete. Single instance: holders see the change at their next token issue. **Several instances:** other instances keep the old entry until the TTL expires, so worst‑case staleness is TTL + 15 min access‑token TTL. A shared cache or a pub/sub invalidation is future work |
 | `UserAuthorityLoader` | `load(userId)` = `findRolesByUserId` → `PermissionResolver.resolve`. `loadAll(ids)` uses one `findByUserIds` query for a whole page (no N+1); permissions come from the cache. `grant` = `INSERT IGNORE` (1 = granted, 0 = already held); `revoke` = `DELETE` (1 = revoked, 0 = not held) |
 | `RoleService` | Every write is `@Transactional` and writes its `role_audit_events` row through `RoleAuditWriter` in the same transaction (R12). `create` takes the custom‑role count with `countCustomForUpdate()` (`SELECT COUNT(*) FROM roles WHERE is_system = FALSE FOR UPDATE`, which locks the scanned index range and so serialises concurrent creates) before checking R6. `update` / `delete` start with `findByIdForUpdate` (`SELECT … FROM roles WHERE id = ? FOR UPDATE`): a concurrent grant of the same role waits on that row because the `user_roles` FK check takes a shared lock on the parent row |
@@ -553,16 +521,84 @@ classDiagram
 | `RoleAssignmentService` | `changeUserRole` runs in `@Transactional`: role read `FOR SHARE` (see `UserRoleRepository`), grant/revoke, audit row. For `ADMIN` + `REVOKE` it calls `countActiveAdminsForUpdate()` = `SELECT COUNT(*) FROM user_roles r JOIN users u ON u.id = r.user_id WHERE r.role = 'ADMIN' AND u.status = 'ACTIVE' FOR UPDATE`. The locking read sees the latest committed rows and blocks a concurrent revoke/disable of another admin until this transaction ends, so two admins demoting each other at the same time cannot leave zero admins (R9) |
 | `RolePermissionRepository` | Plain `@Repository` with `DatabaseClient` (composite PK). `insertAll` builds one multi‑row `INSERT INTO role_permissions (role_id, permission, created_at) VALUES (?, ?, ?), …` with bound parameters |
 | `RoleAuditWriter` | Serialises `details` with the application `ObjectMapper` (sorted permission lists) and saves a `RoleAuditEvent`. Must be called inside the caller's transaction; it never opens its own |
-| `JwtConfig` | `NimbusJwtEncoder(new ImmutableJWKSet<>(new JWKSet(activeRsaKeyWithPrivatePart)))`. The decoder is `NimbusReactiveJwtDecoder.withJwkSource(...)` over the **public** key set, with validators for `iss`, `aud` and timestamps (60 s clock skew) |
-| `SigningKeyStore` | Loads the active key pair + optional previous public key at startup. Fails startup with `SigningKeyLoadException` if files are missing or the public key does not match the private key |
 | `PasswordService` | `Mono.fromCallable(() -> encoder.encode(raw)).subscribeOn(Schedulers.boundedElastic())`. The dummy hash is computed once at startup from a random value |
 | `UserRoleRepository` | Plain `@Repository` class with `DatabaseClient` because `user_roles` has a composite PK. Grant = `INSERT IGNORE INTO user_roles …` (1 row = granted now, 0 = already had it). **Careful:** `INSERT IGNORE` also turns an FK violation into a warning (0 rows), which would look like "already held". So `RoleAssignmentService` first reads the role with `findByNameForShare` (`SELECT … FROM roles WHERE name = ? FOR SHARE`) **in the same transaction**: a concurrent `DELETE` of that role (which needs `FOR UPDATE`) waits until the grant commits and then fails with `ROLE_IN_USE`; if the delete committed first, the read is empty → `ROLE_NOT_FOUND`. System roles are never deleted, so signup / bootstrap / the internal `VENDOR` grant need no lock |
-| Method security | `AdminUserController`: `list`/`get` → `@PreAuthorize("hasAuthority('users:read')")`, `updateStatus` → `hasAuthority('users:manage')`, `changeRole` → `hasRole('ADMIN')`. `AdminRoleController` and `AdminPermissionController` → class‑level `@PreAuthorize("hasRole('ADMIN')")` (non‑delegable, [07 §4](../01-cross-cutting/07-roles-and-permissions.md)). Path rule for `/api/v1/admin/**`: `AdminAccess::adminOrAnyPermission` |
+| Access checks | None in user-service: no `@PreAuthorize`, no method security, no token validation; `SecurityConfig` permits every exchange. The gateway decides: `UserManagementController` `list`/`get` → gateway rule `users-read` (`users:read`), `updateStatus` → gateway rule `users-status` (`users:manage`), `changeRole` → gateway rule `users-roles` (`roles:manage`). `RoleController` and `PermissionController` → gateway rule `roles` (`roles:manage`, granted only to `ADMIN`, non‑delegable, [07 §4](../01-cross-cutting/07-roles-and-permissions.md)). `ArchitectureTest` fails the build if any class or method carries `@PreAuthorize` or a controller name starts with `Admin`. Effective permissions forwarded by the gateway (`X-User-Permissions`, read only when `X-User-Id` is present) are available through `CurrentUserResolver.permissions()` / `CurrentUser.permissions()` |
 | `UserRepositoryCustomImpl` | Builds admin search SQL with **bound parameters only**. Sort column comes from a whitelist map (`createdAt → created_at`, `email → email`, `firstName → first_name`). `LIKE` input escapes `\`, `%` and `_` |
 | `UserRepositoryCustomImpl.registerFailedLogin` | Single atomic statement. MySQL evaluates `SET` left to right, so `locked_until` is computed **before** the counter changes: `UPDATE users SET locked_until = IF(failed_login_attempts + 1 >= :max, :lockUntil, locked_until), failed_login_attempts = IF(failed_login_attempts + 1 >= :max, 0, failed_login_attempts + 1), updated_at = :now, version = version + 1 WHERE id = :id` |
 | `AddressService` | Every write runs in `@Transactional` and starts with `userRepository.lockById(userId)` (`SELECT id FROM users WHERE id = :id FOR UPDATE`) to serialise one user's address writes |
 | `NotificationPublisher` | `client.send(dto).timeout(2s).onErrorResume(e -> log WARN, Mono.empty()).subscribe()`. Called **after** the signup transaction commits. Never retried (non‑idempotent write) |
-| `AdminBootstrapRunner` | Runs on the main thread at startup, so `bootstrap().block(Duration.ofSeconds(30))` is allowed here (never on a request thread) |
+| `BootstrapRunner` | Subscribes to `BootstrapService.run()` at startup (seed system roles, then the admin bootstrap); errors are logged and never stop the service. The admin step runs only when `shopmcp.bootstrap.admin.email` and `.password` are supplied from outside the yml (`SHOPMCP_BOOTSTRAP_ADMIN_EMAIL` / `SHOPMCP_BOOTSTRAP_ADMIN_PASSWORD`) |
+
+### 1.6 Security (gateway trust)
+
+user-service validates no token and checks no internal token. The api-gateway validates the Firebase ID token, runs the logout / disable session check and the rule table, strips client-sent `X-User-*` headers and sets them itself. `GatewayUserFilter` turns those headers into the request's `CurrentUser`.
+
+```mermaid
+classDiagram
+    direction LR
+
+    class SecurityConfig {
+        <<Configuration>>
+        +securityWebFilterChain(ServerHttpSecurity http, ShopSecurity shopSecurity) SecurityWebFilterChain
+    }
+    class ShopSecurity {
+        +statelessGatewayTrust(ServerHttpSecurity http) ServerHttpSecurity
+    }
+    class GatewayUserFilter {
+        <<WebFilter>>
+        +filter(ServerWebExchange exchange, WebFilterChain chain) Mono~Void~
+        +currentUser(HttpHeaders headers)$ Optional~CurrentUser~
+        +authentication(CurrentUser user)$ Authentication
+    }
+    class GatewayHeaders {
+        <<constants>>
+        USER_ID = "X-User-Id"
+        USER_EMAIL = "X-User-Email"
+        USER_NAME = "X-User-Name"
+        USER_ROLES = "X-User-Roles"
+        USER_PERMISSIONS = "X-User-Permissions"
+    }
+    class CurrentUser {
+        <<record>>
+        +userId String
+        +email String
+        +name String
+        +roles Set~String~
+        +permissions Set~String~
+        +isAdmin() boolean
+        +hasPermission(Permission permission) boolean
+    }
+    class CurrentUserResolver {
+        +currentUser() Mono~CurrentUser~
+        +optionalCurrentUser() Mono~CurrentUser~
+        +currentUserId() Mono~String~
+        +permissions() Mono~Set~String~~
+        +hasPermission(Permission permission) Mono~Boolean~
+    }
+    class InternalWebClientFactory {
+        +create(String baseUrl) WebClient
+    }
+    class ProblemDetailAuthenticationEntryPoint
+    class ProblemDetailAccessDeniedHandler
+
+    SecurityConfig --> ShopSecurity
+    ShopSecurity --> GatewayUserFilter : addFilterAt AUTHENTICATION
+    ShopSecurity --> ProblemDetailAuthenticationEntryPoint
+    ShopSecurity --> ProblemDetailAccessDeniedHandler
+    GatewayUserFilter ..> GatewayHeaders
+    GatewayUserFilter ..> CurrentUser : builds
+    CurrentUserResolver ..> CurrentUser : reads from security context
+    InternalWebClientFactory ..> GatewayHeaders : forwards X-User-Id
+```
+
+| Class | Note |
+|---|---|
+| `ShopSecurity` | Stateless chain: CSRF, basic, form login and logout off; no-op security context repository and request cache; ProblemDetail entry point (`401 UNAUTHORIZED`) and denied handler; `GatewayUserFilter` at the `AUTHENTICATION` position. No `oauth2ResourceServer`, no JWT decoder |
+| `SecurityConfig` | `anyExchange().permitAll()`; every access rule lives in the gateway |
+| `GatewayUserFilter` | With a non-blank `X-User-Id` it builds `CurrentUser(userId, email, name, roles, permissions)`: `X-User-Email` / `X-User-Name` are URL-decoded (UTF-8), `X-User-Roles` / `X-User-Permissions` are split on `,`. The authentication is a `PreAuthenticatedAuthenticationToken` with authorities `ROLE_<role>`. Without `X-User-Id` nothing is set: the request is anonymous and `X-User-Permissions` is ignored |
+| `CurrentUserResolver` | `currentUser()` → `401 UNAUTHORIZED` when there is no `CurrentUser`. `permissions()` reads only `CurrentUser.permissions()`, so it is empty for an anonymous request |
+| `InternalWebClientFactory` | WebClient for calls to other services (notification-service): forwards `X-Correlation-Id` and, when the request has a gateway user, `X-User-Id`. No `X-Internal-Token`. 1 s connect timeout, 3 s default response timeout |
 
 ## 2. DTO catalog
 
@@ -588,16 +624,15 @@ public static final String ROLE_NAME   = "^[A-Z][A-Z0-9_]{2,39}$";   // R1
 | `password` | `String` | `@NotBlank` | Policy (8–64, letter + digit, ≠ email) checked by `PasswordService` → `WEAK_PASSWORD` |
 | `phone` | `String` | `@Pattern(regexp = PHONE)` | Optional |
 
-#### `SigninRequest`
+`SignupRequest` is the body of the internal `POST /internal/auth/accounts`, sent by the api-gateway's public signup.
+
+#### `SessionRequest` (internal API only, `POST /internal/auth/sessions`)
 | Field | Type | Annotations | Notes |
 |---|---|---|---|
-| `email` | `String` | `@NotBlank @Size(max = 254)` | No `@Email`: any bad input should just fail as `INVALID_CREDENTIALS` |
-| `password` | `String` | `@NotBlank @Size(max = 128)` | Caps BCrypt input size |
+| `userId` | `String` | `@NotBlank` | Firebase `localId` / `user_id` returned by Firebase REST to the gateway (equal to the user id) |
+| `signIn` | `boolean` | primitive (required) | `true` = password or OAuth2 sign‑in (records `lastLoginAt`), `false` = token refresh. Missing or `null` → `400 MALFORMED_REQUEST` |
 
-#### `RefreshTokenRequest` / `SignoutRequest`
-| Field | Type | Annotations |
-|---|---|---|
-| `refreshToken` | `String` | `@NotBlank @Size(max = 128)` |
+There are no sign‑in, refresh or sign‑out request DTOs: public auth lives in the api-gateway (`/api/auth/*`, `/oauth2/*`).
 
 #### `UpdateProfileRequest` (full replace of editable fields)
 | Field | Type | Annotations | Notes |
@@ -626,7 +661,7 @@ public static final String ROLE_NAME   = "^[A-Z][A-Z0-9_]{2,39}$";   // R1
 | `country` | `String` | `@Pattern(regexp = COUNTRY)` | Defaults to `IN` |
 | `isDefault` | `Boolean` | `@JsonProperty("isDefault")` | `true` → make this the default. `false`/absent → no change (the first address is always default) |
 
-#### `AdminUserSearchRequest` (bound from query parameters with `@ModelAttribute @Valid`)
+#### `UserSearchRequest` (bound from query parameters with `@ModelAttribute @Valid`)
 | Field | Type | Annotations | Default |
 |---|---|---|---|
 | `page` | `Integer` | `@Min(0)` | `0` |
@@ -642,13 +677,13 @@ public static final String ROLE_NAME   = "^[A-Z][A-Z0-9_]{2,39}$";   // R1
 | `status` | `UserStatus` | `@NotNull` | `ACTIVE` or `DISABLED` |
 | `reason` | `String` | `@Size(max = 255)` | Written to the audit log line, not stored |
 
-#### `UpdateUserRoleRequest` (admin API, `PATCH /admin/users/{userId}/roles`)
+#### `UpdateUserRoleRequest` (admin API, `PATCH /api/users/{userId}/roles`)
 | Field | Type | Annotations | Notes |
 |---|---|---|---|
 | `role` | `String` | `@NotBlank @Size(max = 40)` | Trimmed and upper‑cased (`Locale.ROOT`). `ADMIN` or any custom role name. `USER` / `VENDOR` → `ROLE_NOT_ASSIGNABLE`; unknown → `ROLE_NOT_FOUND` |
 | `action` | `RoleAction` | `@NotNull` | `GRANT` / `REVOKE` |
 
-#### `ChangeRoleRequest` (internal API only, `POST /internal/v1/users/{userId}/roles`)
+#### `ChangeRoleRequest` (internal API only, `POST /internal/users/{userId}/roles`)
 | Field | Type | Annotations | Notes |
 |---|---|---|---|
 | `role` | `String` | `@NotBlank @Size(max = 40)` | Only `VENDOR`. Anything else (including `ADMIN` and custom roles) → `ROLE_NOT_ASSIGNABLE` |
@@ -678,7 +713,7 @@ public static final String ROLE_NAME   = "^[A-Z][A-Z0-9_]{2,39}$";   // R1
 | `type` | `RoleType` | — | — (both) |
 | `search` | `String` | `@Size(max = 100)` | — |
 
-#### `RoleHolderSearchRequest` (query parameters of `GET /admin/roles/{roleId}/users`)
+#### `RoleHolderSearchRequest` (query parameters of `GET /api/roles/{roleId}/users`)
 | Field | Type | Annotations | Default |
 |---|---|---|---|
 | `page` | `Integer` | `@Min(0)` | `0` |
@@ -690,17 +725,18 @@ public static final String ROLE_NAME   = "^[A-Z][A-Z0-9_]{2,39}$";   // R1
 
 | Record | Fields | Returned by |
 |---|---|---|
-| `UserResponse` | `id, email, firstName, lastName, phone, status, roles: List<String>, permissions: List<String>, lastLoginAt, createdAt, updatedAt` | signup, `GET/PUT /users/me` |
-| `AuthUserResponse` | `id, email, firstName, lastName, roles, permissions` | Nested in `TokenResponse.user` (same values as the JWT claims) |
-| `TokenResponse` | `accessToken, refreshToken, tokenType ("Bearer"), expiresIn (long, seconds = 900), user: AuthUserResponse` | signin, refresh |
+| `UserResponse` | `id, email, firstName, lastName, phone, status, roles: List<String>, permissions: List<String>, lastLoginAt, createdAt, updatedAt` | internal `POST /internal/auth/accounts`, `GET/PUT /users/me` |
+| `AuthUserResponse` | `id, email, firstName, lastName, roles, permissions` (effective) | Nested in `SessionResponse.user` |
+| `SessionResponse` | `user: AuthUserResponse, claimsChanged: boolean` | internal `POST /internal/auth/sessions`. `claimsChanged = true` when stale claims were pushed; the gateway then refreshes the Firebase ID token |
+| `SessionStatusResponse` | `tokensValidAfter: long` (epoch seconds), `disabled: boolean` | internal `GET /internal/auth/users/{userId}/session-status`, built from `FirebaseIdentityClient.sessionValidity` (`SessionValidity`: Firebase `tokensValidAfterTimestamp` / 1000, `isDisabled()`). The gateway rejects tokens with `auth_time < tokensValidAfter` or when `disabled` |
 | `AddressResponse` | `id, label, fullName, phone, line1, line2, city, state, postalCode, country, isDefault (@JsonProperty("isDefault")), createdAt, updatedAt` | address endpoints |
-| `AdminUserSummaryResponse` | `id, email, firstName, lastName, phone, status, roles, permissions, lockedUntil, lastLoginAt, createdAt` | admin list, role holders list (inside `PageResponse`) |
-| `AdminUserDetailResponse` | `id, email, firstName, lastName, phone, status, roles, permissions, failedLoginAttempts, lockedUntil, lastLoginAt, addressCount, createdAt, updatedAt` | admin detail, status, roles |
+| `ManagedUserSummaryResponse` | `id, email, firstName, lastName, phone, status, roles, permissions, lockedUntil, lastLoginAt, createdAt` | admin list, role holders list (inside `PageResponse`) |
+| `ManagedUserDetailResponse` | `id, email, firstName, lastName, phone, status, roles, permissions, failedLoginAttempts, lockedUntil, lastLoginAt, addressCount, createdAt, updatedAt` | admin detail, status, roles |
 | `UserSummaryResponse` | `id, email, firstName, lastName, phone, status, roles` | internal. **JSON = `UserSummaryDto`** of the contract (unchanged: no `permissions`; `roles` may now contain custom names) |
-| `RoleResponse` | `id, name, type: RoleType (SYSTEM \| CUSTOM), description, permissions: List<String>, implicitPermissions (boolean), userCount (long), createdBy, createdAt, updatedAt` | all `/admin/roles` reads and writes. `type` is derived from `roles.is_system`. For `ADMIN`: `permissions` = full catalog, `implicitPermissions = true`. For `USER`/`VENDOR`: `[]`, `false`. `createdBy` omitted for system roles |
-| `PermissionResponse` | `permission, resource, action, description` | `GET /admin/permissions` |
+| `RoleResponse` | `id, name, type: RoleType (SYSTEM \| CUSTOM), description, permissions: List<String>, implicitPermissions (boolean), userCount (long), createdBy, createdAt, updatedAt` | all `/api/roles` reads and writes. `type` is derived from `roles.is_system`. For `ADMIN`: `permissions` = full catalog, `implicitPermissions = true`. For `USER`/`VENDOR`: `[]`, `false`. `createdBy` omitted for system roles |
+| `PermissionResponse` | `permission, resource, action, description` | `GET /api/permissions` |
 | `InternalAddressResponse` | `id, fullName, phone, line1, line2, city, state, postalCode, country` | internal. **JSON = `AddressDto`** of the contract |
-| `PageResponse<T>` | `content, page, size, totalElements, totalPages, first, last` | from `shopmcp-common` |
+| `PageResponse<T>` | `content, page, size, totalElements, totalPages, first, last` | the service's own `dto/response/PageResponse` |
 
 `roles` are always sorted system roles first in enum order (`USER`, `VENDOR`, `ADMIN`), then custom roles alphabetically. `permissions` are the user's **effective** permissions (same rule as the JWT claim, computed from the DB at response time), sorted alphabetically.
 
@@ -713,7 +749,7 @@ public static final String ROLE_NAME   = "^[A-Z][A-Z0-9_]{2,39}$";   // R1
 
 ## 3. Exceptions
 
-All extend `com.shopmcp.common.error.ShopException(code, HttpStatus, detail)`. `GlobalExceptionHandler` (common) turns them into RFC 9457 Problem Details with `type = https://shopmcp.dev/errors/<kebab-code>`.
+All extend `com.shopmcp.user.exception.ShopException(code, HttpStatus, detail)`. `GlobalExceptionHandler` (in the same `exception` package) turns them into RFC 9457 Problem Details with `type = https://shopmcp.dev/errors/<kebab-code>`.
 
 ```java
 public class UserNotFoundException extends ShopException {
@@ -725,17 +761,16 @@ public class UserNotFoundException extends ShopException {
 
 | Exception | Code | HTTP | Thrown by |
 |---|---|---|---|
-| `EmailAlreadyExistsException` | `EMAIL_ALREADY_EXISTS` | 409 | `AuthService.signup` (also on `DuplicateKeyException` from `uk_users_email`) |
-| `InvalidCredentialsException` | `INVALID_CREDENTIALS` | 401 | `AuthService.signin` (unknown email, wrong password) |
-| `AccountDisabledException` | `ACCOUNT_DISABLED` | 403 | `AuthService.signin`, `AuthService.refresh` |
-| `AccountLockedException` | `ACCOUNT_LOCKED` | 423 | `AuthService.signin` (detail includes the unlock time) |
-| `InvalidRefreshTokenException` | `INVALID_REFRESH_TOKEN` | 401 | `RefreshTokenService.validateForRotation`, `rotate` |
+| `EmailAlreadyExistsException` | `EMAIL_ALREADY_EXISTS` | 409 | `AuthService.signup` (Firebase reports the email as taken) |
+| `InvalidCredentialsException` | `INVALID_CREDENTIALS` | 401 | `IdentityToolkitClient.signInWithPassword`, used only to verify the current password in `changePassword` (mapped to `CURRENT_PASSWORD_INCORRECT`) |
+| `AccountDisabledException` | `ACCOUNT_DISABLED` | 403 | `AuthService.establishSession` (user document not `ACTIVE`), `IdentityToolkitClient` (`USER_DISABLED`) |
+| `AccountLockedException` | `ACCOUNT_LOCKED` | 423 | `IdentityToolkitClient` (`TOO_MANY_ATTEMPTS_TRY_LATER` while verifying the current password) |
 | `WeakPasswordException` | `WEAK_PASSWORD` | 400 | `PasswordService.validatePolicy` |
 | `CurrentPasswordIncorrectException` | `CURRENT_PASSWORD_INCORRECT` | 400 | `UserService.changePassword` |
-| `UserNotFoundException` | `USER_NOT_FOUND` | 404 | admin + internal services |
+| `UserNotFoundException` | `USER_NOT_FOUND` | 404 | admin + internal services, `AuthService.establishSession` (no user document) |
 | `AddressNotFoundException` | `ADDRESS_NOT_FOUND` | 404 | `AddressService`, `InternalUserService.getAddress` |
 | `AddressLimitReachedException` | `ADDRESS_LIMIT_REACHED` | 409 | `AddressService.create` |
-| `CannotModifySelfException` | `CANNOT_MODIFY_SELF` | 409 | `AdminUserService.updateStatus`, `RoleAssignmentService.changeUserRole` (own `ADMIN` revoke, R8) |
+| `CannotModifySelfException` | `CANNOT_MODIFY_SELF` | 409 | `UserManagementService.updateStatus`, `RoleAssignmentService.changeUserRole` (own `ADMIN` revoke, R8) |
 | `RoleNotAssignableException` | `ROLE_NOT_ASSIGNABLE` | 400 | `RoleAssignmentService.changeUserRole` (`USER`/`VENDOR`, R7) / `changeVendorRole` (anything but `VENDOR`) |
 | `RoleNotFoundException` | `ROLE_NOT_FOUND` | 404 | `RoleService.get/update/delete/holders` (unknown id), `RoleAssignmentService.changeUserRole` (unknown name) |
 | `RoleAlreadyExistsException` | `ROLE_ALREADY_EXISTS` | 409 | `RoleService.create` (also on `DuplicateKeyException` from `uk_roles_name`) |
@@ -744,18 +779,17 @@ public class UserNotFoundException extends ShopException {
 | `SystemRoleImmutableException` | `SYSTEM_ROLE_IMMUTABLE` | 409 | `RoleService.update/delete` (R4) |
 | `RoleInUseException` | `ROLE_IN_USE` | 409 | `RoleService.delete` (R5; detail includes the holder count) |
 | `CustomRoleLimitReachedException` | `CUSTOM_ROLE_LIMIT_REACHED` | 409 | `RoleService.create` (R6) |
-| `LastAdminException` | `LAST_ADMIN` | 409 | `RoleAssignmentService.changeUserRole` (R9), `AdminUserService.updateStatus` (disabling the last active admin) |
-| `InvalidSortParameterException` | `VALIDATION_FAILED` (common) | 400 | defensive check in `AdminUserService.search` |
-| `SigningKeyLoadException` | — (startup failure) | — | `SigningKeyStore` (application fails to start) |
+| `LastAdminException` | `LAST_ADMIN` | 409 | `RoleAssignmentService.changeUserRole` (R9), `UserManagementService.updateStatus` (disabling the last active admin) |
+| `InvalidSortParameterException` | `VALIDATION_FAILED` (common) | 400 | defensive check in `UserManagementService.search` |
 
-Common codes produced by `shopmcp-common` and security, not by user-service classes: `VALIDATION_FAILED`, `MALFORMED_REQUEST`, `UNAUTHORIZED`, `TOKEN_EXPIRED`, `FORBIDDEN`, `INVALID_INTERNAL_TOKEN`, `INTERNAL_ERROR`. `AdminUserService.updateStatus` also throws the common `AccessDeniedException` (→ `403 FORBIDDEN`) when a caller without `ADMIN` tries to change the status of a user who holds `ADMIN`.
+Common codes produced by the service's shared error and security classes, not by user-service classes: `VALIDATION_FAILED`, `MALFORMED_REQUEST`, `UNAUTHORIZED` (no `X-User-Id` on an endpoint that needs a user), `FORBIDDEN`, `INTERNAL_ERROR`. `TOKEN_EXPIRED` and `TOKEN_REVOKED` come only from the api-gateway; there is no `INVALID_INTERNAL_TOKEN`. `UserManagementService.updateStatus` also throws `AdminTargetForbiddenException` (→ `403 FORBIDDEN`) when a caller without the `ADMIN` role (`CurrentUser.isAdmin()`) tries to change the status of a user who holds `ADMIN`. This is a business rule, not an access rule, so it stays in user-service.
 
 ```mermaid
 classDiagram
     direction LR
     class RuntimeException
     class ShopException {
-        <<shopmcp-common>>
+        <<support>>
         -String code
         -HttpStatus status
         +getCode() String
@@ -792,9 +826,9 @@ Hand‑written `@Component` classes in `mapper/`. They are pure (no I/O) and nev
 | Mapper | Method | Responsibility |
 |---|---|---|
 | `UserMapper` | `toUserResponse(User, UserAuthorities)` | Profile response. Never exposes `passwordHash`, `failedLoginAttempts`, `version` |
-| | `toAuthUser(User, UserAuthorities)` | Compact user inside `TokenResponse` (roles + permissions) |
-| | `toAdminSummary(User, UserAuthorities)` | Row of the admin list / role holders list |
-| | `toAdminDetail(User, UserAuthorities, long addressCount)` | Admin detail |
+| | `toAuthUser(User, UserAuthorities)` | Compact user inside `SessionResponse` (roles + effective permissions) |
+| | `toManagedSummary(User, UserAuthorities)` | Row of the admin list / role holders list |
+| | `toManagedDetail(User, UserAuthorities, long addressCount)` | Admin detail |
 | | `toSummary(User, UserAuthorities)` | Internal `UserSummaryDto` shape (roles only, permissions dropped) |
 | `RoleMapper` | `toResponse(Role, Set<Permission>, long userCount)` | `RoleResponse`. Maps `system` → `type` (`SYSTEM` / `CUSTOM`). For `ADMIN` writes the full catalog and `implicitPermissions = true`. Sorts permissions by value |
 | | `toPermissionResponse(Permission)` | One catalog row (`value`, `resource`, `action`, `description`) |

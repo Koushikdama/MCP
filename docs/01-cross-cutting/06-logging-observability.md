@@ -28,7 +28,7 @@ log.atInfo().setMessage("Order placed")
 | DEBUG | Flow details (local only) |
 
 ## 4. Never log
-Passwords, password hashes, JWTs, refresh tokens, `X-Internal-Token`, GitHub token, card tokens, full addresses or phone numbers (mask: `+91******3210`), full LLM prompts in production.
+Passwords, password hashes, JWTs, refresh tokens, GitHub token, Firebase Web API key, Google client secret, email‑link signing key, card tokens, full addresses or phone numbers (mask: `+91******3210`), full LLM prompts in production.
 
 ## 5. Health, metrics, tracing
 | Concern | Setup |

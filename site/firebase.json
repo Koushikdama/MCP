@@ -1,0 +1,17 @@
+{
+  "hosting": {
+    "public": "public",
+    "cleanUrls": true,
+    "trailingSlash": false,
+    "headers": [
+      {
+        "source": "**",
+        "headers": [
+          { "key": "X-Content-Type-Options", "value": "nosniff" },
+          { "key": "Referrer-Policy", "value": "same-origin" },
+          { "key": "Content-Security-Policy", "value": "default-src 'none'; style-src 'self'; frame-ancestors 'none'; base-uri 'none'" }
+        ]
+      }
+    ]
+  }
+}

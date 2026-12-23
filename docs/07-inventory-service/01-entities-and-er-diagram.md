@@ -85,7 +85,7 @@ One row per product. Concurrently updated → `version` column.
 | `PRIMARY` | `id` | |
 | `uk_inventory_items_product` | `product_id` | Lookup by product, one record per product, row lock target of conditional updates |
 | `idx_inventory_items_vendor` | `vendor_id, updated_at` | Vendor list sorted by recent change |
-| `idx_inventory_items_low_stock` | `low_stock, vendor_id` | `lowStockOnly=true` (vendor and admin) |
+| `idx_inventory_items_low_stock` | `low_stock, vendor_id` | `lowStockOnly=true` on `GET /api/inventory` (all stores or own store) |
 
 **Entity**
 ```java
@@ -197,7 +197,7 @@ Append‑only audit log. One row per product per stock change.
 | `reference_type` | `VARCHAR(30)` | no | — | `MovementReferenceType` | What `reference_id` points to |
 | `reference_id` | `CHAR(36)` | yes | `NULL` | UNIQUE with `product_id, type` | Reservation, order or product id; `NULL` for manual changes |
 | `note` | `VARCHAR(255)` | yes | `NULL` | — | Vendor note / adjustment reason / system note |
-| `performed_by` | `VARCHAR(64)` | yes | `NULL` | — | Vendor/admin `userId`, `X-User-Id` of an internal call, or `system:<job>` |
+| `performed_by` | `VARCHAR(64)` | yes | `NULL` | — | Vendor or staff `userId`, `X-User-Id` of an internal call, or `system:<job>` |
 | `created_at` | `DATETIME(6)` | no | — | — | Event time (no `updated_at`: rows are immutable) |
 
 **Idempotency key** `uk_stock_movements_ref (reference_id, product_id, type)`: the same reservation/order cannot produce two `RESERVE`, `COMMIT`, `RELEASE` or `RETURN` rows for one product. MySQL allows many rows where `reference_id IS NULL`, so manual `RESTOCK` / `ADJUSTMENT` rows are unlimited.

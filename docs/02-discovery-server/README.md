@@ -64,7 +64,7 @@ sequenceDiagram
         S->>E: PUT heartbeat
     end
     C->>E: GET /eureka/apps (registry, cached, refreshed every 30 s)
-    C->>S: POST /internal/v1/products/batch (LoadBalancer picked an instance)
+    C->>S: POST /internal/products/batch (LoadBalancer picked an instance)
     Note over S,E: No heartbeat for 30 s means the instance is evicted
 ```
 

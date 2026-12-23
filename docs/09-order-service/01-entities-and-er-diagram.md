@@ -8,6 +8,7 @@ Database: `order_db` · Engine InnoDB · `utf8mb4` / `utf8mb4_0900_ai_ci` · all
 erDiagram
     orders ||--|{ order_items : "contains"
     orders ||--|{ order_status_history : "records"
+    order_items ||--o| fulfilments : "projected once the order is paid"
 
     orders {
         CHAR(36) id PK
@@ -70,8 +71,21 @@ erDiagram
         VARCHAR(30) to_status
         VARCHAR(255) reason
         VARCHAR(36) changed_by "userId or SYSTEM"
-        VARCHAR(30) changed_by_role "USER, VENDOR, ADMIN (admin-permission holder), SYSTEM"
+        VARCHAR(30) changed_by_role "USER, VENDOR, ADMIN (orders:manage holder), SYSTEM"
         DATETIME(6) created_at
+    }
+
+    fulfilments {
+        CHAR(36) id PK "= order_items.id"
+        CHAR(36) orderId
+        VARCHAR(20) orderNumber
+        VARCHAR(30) orderStatus
+        CHAR(36) userId "buyer, staff view only"
+        CHAR(36) vendorId "owning shop"
+        VARCHAR(30) status "FulfilmentStatus"
+        TIMESTAMP placedAt "= orders.created_at"
+        TIMESTAMP confirmedAt
+        MAP shippingAddress "snapshot"
     }
 
     idempotency_records {
@@ -99,7 +113,7 @@ erDiagram
 |---|---|---|---|---|---|
 | `id` | `CHAR(36)` | no | — | PK | Order id, generated **before** insert so it can be sent to inventory |
 | `order_number` | `VARCHAR(20)` | no | — | UNIQUE | Human-friendly number shown to users and vendors |
-| `user_id` | `CHAR(36)` | no | — | INDEX | Buyer (JWT `sub`) |
+| `user_id` | `CHAR(36)` | no | — | INDEX | Buyer (`X-User-Id`, the token `sub`) |
 | `status` | `VARCHAR(30)` | no | — | CHECK in `OrderStatus` | Current state |
 | `cancellation_reason` | `VARCHAR(30)` | yes | `NULL` | CHECK in `CancellationReason` | Set when `status = CANCELLED` |
 | `subtotal` | `DECIMAL(12,2)` | no | — | `>= 0` | Σ `line_total` |
@@ -121,7 +135,7 @@ erDiagram
 | `payment_lock_until` | `DATETIME(6)` | yes | `NULL` | | Lease held by an in-flight `/pay` call (now + 30 s). Blocks a second pay, a cancel, and the expiry job |
 | `note` | `VARCHAR(500)` | yes | `NULL` | | Buyer note ("Please call before delivery") |
 | `expires_at` | `DATETIME(6)` | no | — | | Payment deadline (created + 15 min, then aligned to reservation `expiresAt`) |
-| `confirmed_at` | `DATETIME(6)` | yes | `NULL` | | Set on `CONFIRMED`. Also marks "visible to vendors" |
+| `confirmed_at` | `DATETIME(6)` | yes | `NULL` | | Set on `CONFIRMED`. From then on the order's lines are fulfilments |
 | `shipped_at` | `DATETIME(6)` | yes | `NULL` | | Set when the **last** item ships (`SHIPPED`) |
 | `delivered_at` | `DATETIME(6)` | yes | `NULL` | | Set on `DELIVERED` |
 | `cancelled_at` | `DATETIME(6)` | yes | `NULL` | | Set on `CANCELLED` |
@@ -136,8 +150,8 @@ erDiagram
 | `uk_orders_order_number` | `order_number` UNIQUE | lookup, collision detection |
 | `idx_orders_user_created` | `user_id, created_at` | `GET /orders` (own, newest first) |
 | `idx_orders_status_expires` | `status, expires_at` | `OrderExpiryJob` |
-| `idx_orders_status_created` | `status, created_at` | admin list by status |
-| `idx_orders_created` | `created_at` | admin list by date range |
+| `idx_orders_status_created` | `status, created_at` | all-orders list (`orders:read`) by status |
+| `idx_orders_created` | `created_at` | all-orders list (`orders:read`) by date range |
 | `idx_orders_payment_id` | `payment_id` | support / reconciliation |
 
 ```java
@@ -196,10 +210,10 @@ public class Order extends BaseEntity {          // BaseEntity: id, createdAt, u
 
 | Column | Type | Null | Default | Constraints | Description |
 |---|---|---|---|---|---|
-| `id` | `CHAR(36)` | no | — | PK | Item id (used in the vendor ship URL) |
+| `id` | `CHAR(36)` | no | — | PK | Item id (UUID v4, globally unique). Also the **fulfilment id** in `/api/fulfilments/{fulfilmentId}` |
 | `order_id` | `CHAR(36)` | no | — | FK → `orders.id` ON DELETE CASCADE | Parent order |
 | `product_id` | `CHAR(36)` | no | — | INDEX | Product at checkout time |
-| `vendor_id` | `CHAR(36)` | no | — | INDEX | Snapshot of the owning vendor. **Drives vendor visibility** |
+| `vendor_id` | `CHAR(36)` | no | — | INDEX | Snapshot of the owning shop. **Drives fulfilment scoping** |
 | `sku` | `VARCHAR(64)` | no | — | | Snapshot |
 | `product_name` | `VARCHAR(200)` | no | — | | Snapshot |
 | `image_url` | `VARCHAR(500)` | yes | `NULL` | | Snapshot of the primary image URL |
@@ -219,8 +233,7 @@ public class Order extends BaseEntity {          // BaseEntity: id, createdAt, u
 | Name | Columns | Used by |
 |---|---|---|
 | `idx_order_items_order` | `order_id` | load items of an order |
-| `idx_order_items_vendor_order` | `vendor_id, order_id` | vendor order list and scoping (`EXISTS` / `JOIN`) |
-| `idx_order_items_vendor_status` | `vendor_id, fulfilment_status` | vendor filter `fulfilmentStatus=PENDING` |
+| `idx_order_items_vendor_order` | `vendor_id, order_id` | orders search by `vendorId` (`orders:read`) |
 | `idx_order_items_product` | `product_id` | support queries |
 
 > No `version` column: item transitions use **conditional updates** (`UPDATE order_items SET fulfilment_status='SHIPPED' … WHERE id=? AND vendor_id=? AND fulfilment_status='PENDING'`), and 0 affected rows means someone else changed it first. The order row's `@Version` protects the derived order status.
@@ -248,6 +261,30 @@ public class OrderItem extends BaseEntity {
 
 ---
 
+## 3a. `fulfilments` (Firestore read projection)
+
+One document per order line of a **paid** order, keyed by the order item id. It exists so that `/api/fulfilments` can page, filter and count lines directly and find a line by id with one document read, while the order document stays the source of truth.
+
+| Field | Type | Description |
+|---|---|---|
+| `id` | string (UUID) | Document id = order item id = fulfilment id |
+| `orderId`, `orderNumber`, `orderStatus` | string | Parent order |
+| `userId` | string | Buyer. Returned only to callers with `orders:read` |
+| `vendorId` | string | Owning shop. Owner scoping filter |
+| `productId`, `sku`, `productName`, `imageUrl` | string | Line snapshot |
+| `unitPriceMinor`, `quantity`, `lineTotalMinor`, `currency` | number / string | Money in minor units, like the order |
+| `status` | string | `FulfilmentStatus` of the line |
+| `carrier`, `trackingNumber`, `shippedAt`, `deliveredAt` | string / timestamp | Shipment details |
+| `shippingAddress` | map | Address snapshot needed to ship |
+| `placedAt` | timestamp | Order `createdAt`; `from` / `to` filter and sort key (newest first) |
+| `confirmedAt`, `updatedAt` | timestamp | Order timestamps |
+
+- **Written in the same Firestore transaction** as every order insert or update (`OrderRepository`), so it never drifts from the order. Nothing is written while the order is unpaid; once `confirmedAt` is set it is never unset, so documents are never deleted.
+- **Composite indexes** (`firestore.indexes.json`, collection `fulfilments`): every non-empty combination of the equality fields `vendorId`, `orderId`, `status` followed by `placedAt DESC` (7 indexes). `from` / `to` are ranges on `placedAt`, the sort field, so they need no extra index. The emulator needs none.
+- Orders confirmed before the projection existed have no fulfilment documents until their next write.
+
+---
+
 ## 4. `order_status_history`
 
 Append-only audit trail. Exactly one row per status change, inserted in the **same transaction** as the change. (Append-only, so it has `created_at` only, a deliberate exception to the `updated_at` convention.)
@@ -259,8 +296,8 @@ Append-only audit trail. Exactly one row per status change, inserted in the **sa
 | `from_status` | `VARCHAR(30)` | yes | `NULL` | | `NULL` for the creation row |
 | `to_status` | `VARCHAR(30)` | no | — | | |
 | `reason` | `VARCHAR(255)` | yes | `NULL` | | Free text or reason code, e.g. `PAYMENT_TIMEOUT`, `Payment declined: CARD_DECLINED` |
-| `changed_by` | `VARCHAR(36)` | no | — | | User id (buyer, vendor's user, admin-endpoint caller) or literal `SYSTEM` |
-| `changed_by_role` | `VARCHAR(30)` | no | — | CHECK in `ChangedByRole` | `USER`, `VENDOR`, `ADMIN`, `SYSTEM`. `ADMIN` = acted through an admin endpoint while holding the required permission (`orders:manage`): system `ADMIN` **or** a custom role such as `ORDER_MANAGER` ([07-roles-and-permissions.md](../01-cross-cutting/07-roles-and-permissions.md)). The specific role is not stored; `changed_by` identifies the person |
+| `changed_by` | `VARCHAR(36)` | no | — | | User id (buyer, vendor's user, `orders:manage` caller) or literal `SYSTEM` |
+| `changed_by_role` | `VARCHAR(30)` | no | — | CHECK in `ChangedByRole` | `USER`, `VENDOR`, `ADMIN`, `SYSTEM`. `ADMIN` = cancelled or delivered through `/api/orders/{orderId}/cancel` or `/deliver` while holding `orders:manage` (gateway rules `orders-cancel` / `orders-deliver`): system `ADMIN` **or** a custom role such as `ORDER_MANAGER` ([07-roles-and-permissions.md](../01-cross-cutting/07-roles-and-permissions.md)). The specific role is not stored; `changed_by` identifies the person |
 | `created_at` | `DATETIME(6)` | no | — | | |
 
 **Indexes:** `idx_history_order_created (order_id, created_at)`.
@@ -307,7 +344,7 @@ Stores the outcome of `checkout` and `pay` per `(user_id, scope, idempotency_key
 
 **Indexes:** `uk_idem_user_scope_key (user_id, scope, idempotency_key)` UNIQUE; `idx_idem_expires (expires_at)` for the cleanup job.
 
-**Canonical request hash.** Serialize the *validated* request record with a dedicated `ObjectMapper` (`SORT_PROPERTIES_ALPHABETICALLY`, `ORDER_MAP_ENTRIES_BY_KEYS`, `NON_NULL`, no indentation), then hash `"POST /api/v1/orders/7c9e…/pay\n{\"cardToken\":\"tok_visa\",\"method\":\"CARD\"}"`. Including the path binds a `PAY` key to one order. Whitespace or field order differences in the client JSON therefore don't change the hash. The `cardToken` is part of the hash input but is **never stored**: only the hash is.
+**Canonical request hash.** Serialize the *validated* request record with a dedicated `ObjectMapper` (`SORT_PROPERTIES_ALPHABETICALLY`, `ORDER_MAP_ENTRIES_BY_KEYS`, `NON_NULL`, no indentation), then hash `"POST /api/orders/7c9e…/pay\n{\"cardToken\":\"tok_visa\",\"method\":\"CARD\"}"`. Including the path binds a `PAY` key to one order. Whitespace or field order differences in the client JSON therefore don't change the hash. The `cardToken` is part of the hash input but is **never stored**: only the hash is.
 
 **Lifecycle**
 
@@ -346,7 +383,7 @@ public class IdempotencyRecord extends BaseEntity {
 | `OrderStatus` | `PENDING_PAYMENT`, `PAYMENT_FAILED`, `CONFIRMED`, `PARTIALLY_SHIPPED`, `SHIPPED`, `DELIVERED`, `CANCELLED` | Shared enum ([conventions §6](../01-cross-cutting/01-api-conventions.md#6-shared-enums-used-across-services--do-not-rename)) |
 | `FulfilmentStatus` | `PENDING`, `SHIPPED`, `DELIVERED`, `CANCELLED` | Shared enum |
 | `CancellationReason` | `USER_REQUESTED`, `ADMIN_CANCELLED`, `PAYMENT_TIMEOUT`, `OUT_OF_STOCK` | Shared enum |
-| `ChangedByRole` | `USER`, `VENDOR`, `ADMIN`, `SYSTEM` | Local. `ADMIN` means "admin‑permission holder acting via `/api/v1/admin/**`" (system `ADMIN` or custom‑role staff), not literally the `ADMIN` role |
+| `ChangedByRole` | `USER`, `VENDOR`, `ADMIN`, `SYSTEM` | Local. `ADMIN` means "caller acting with `orders:manage`" (system `ADMIN` or custom‑role staff), not literally the `ADMIN` role |
 | `IdempotencyScope` | `CHECKOUT`, `PAY` | Local |
 | `PaymentStatusSnapshot` | `SUCCEEDED`, `FAILED`, `REFUNDED` | Local copy of payment-service's `PaymentStatus` (never import another service's classes) |
 
@@ -457,7 +494,7 @@ CREATE TABLE order_status_history (
     to_status        VARCHAR(30)  NOT NULL,
     reason           VARCHAR(255) NULL,
     changed_by       VARCHAR(36)  NOT NULL,
-    changed_by_role  VARCHAR(30)  NOT NULL,     -- ADMIN = admin-endpoint caller holding the permission (system ADMIN or custom role)
+    changed_by_role  VARCHAR(30)  NOT NULL,     -- ADMIN = caller acting with orders:manage (system ADMIN or custom role)
     created_at       DATETIME(6)  NOT NULL,
     CONSTRAINT pk_order_status_history PRIMARY KEY (id),
     CONSTRAINT fk_history_order FOREIGN KEY (order_id) REFERENCES orders (id) ON DELETE CASCADE,

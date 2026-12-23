@@ -1,0 +1,21 @@
+package com.shopmcp.user.security;
+
+import java.util.Set;
+
+public enum SystemRole {
+
+    USER,
+    VENDOR,
+    ADMIN;
+
+    public static final String AUTHORITY_PREFIX = "ROLE_";
+    private static final Set<String> RESERVED_NAMES = Set.of("USER", "VENDOR", "ADMIN", "SYSTEM", "ANONYMOUS");
+
+    public static boolean isSystemRole(String name) {
+        return USER.name().equals(name) || VENDOR.name().equals(name) || ADMIN.name().equals(name);
+    }
+
+    public static boolean isReservedName(String name) {
+        return RESERVED_NAMES.contains(name);
+    }
+}

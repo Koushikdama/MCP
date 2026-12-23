@@ -2,18 +2,21 @@
 
 Participants used below: **GW** = api-gateway (`:8080`), **PS** = product-service (`:8083`), **PDB** = `product_db`, **VS** = vendor-service, **IS** = inventory-service, **GH** = GitHub Contents API, **CS / OS** = cart / order service. Where the internal layering matters, product-service is split into its controller (`Ctrl`), service (`Svc`) and client classes.
 
+**Identity in every flow.** The gateway validates the Firebase ID token, runs the logout/disable session check and the access-rule table, strips client-sent `X-User-*` headers and, for a signed-in caller, sets `X-User-Id`, `X-User-Email`, `X-User-Name`, `X-User-Roles` and `X-User-Permissions`. product-service validates no token: `GatewayUserFilter` turns those headers into a `CurrentUser` (no `X-User-Id` → anonymous) and puts `X-User-Permissions` into the Reactor context. Internal calls (`/internal/**`) carry no token; they are reachable only from the same machine or private network (`server.address: 127.0.0.1`).
+
 | # | Flow |
 |---|---|
 | 1 | [Public search with enrichment](#1-public-search-with-enrichment) |
 | 2 | [Product detail](#2-product-detail) |
-| 3 | [Vendor creates a product](#3-vendor-creates-a-product) |
+| 3 | [Owner creates a product](#3-owner-creates-a-product) |
 | 4 | [Upload a product image to GitHub](#4-upload-a-product-image-to-github) |
 | 5 | [Delete a product image](#5-delete-a-product-image) |
-| 6 | [Admin creates and deletes categories](#6-admin-creates-and-deletes-categories) |
+| 6 | [Category management: create and delete](#6-category-management-create-and-delete) |
 | 7 | [Internal batch called by cart / order](#7-internal-batch-called-by-cart--order) |
 | 8 | [Vendor suspension changes visibility](#8-vendor-suspension-changes-visibility) |
 | 9 | [Vendor context resolution (cache)](#9-vendor-context-resolution-cache) |
 | 10 | [State diagrams](#10-state-diagrams) |
+| 11 | [One status endpoint: moderation or owner rules](#11-one-status-endpoint-moderation-or-owner-rules) |
 
 ---
 
@@ -30,14 +33,16 @@ sequenceDiagram
     participant VS as vendor-service
     participant IS as inventory-service
 
-    C->>GW: GET /api/v1/products?q=boat&categoryId=Electronics&maxPrice=2000&sort=price,asc
-    GW->>Ctrl: forward (public route, no JWT needed)
-    Ctrl->>Ctrl: bind + validate ProductSearchCriteria (sort allow-list)
-    Ctrl->>Svc: search(criteria)
+    C->>GW: GET /api/products?q=boat&categoryId=Electronics&maxPrice=2000&sort=price,asc
+    GW->>Ctrl: forward (gateway rule catalog-public; X-User-Id, X-User-Roles, X-User-Permissions when signed in)
+    Ctrl->>Ctrl: bind + validate ProductSearchCriteria
+    Ctrl->>Ctrl: viewer = everything (products:read), owner(own vendorId) (store:manage + X-User-Id + vendorId set, see flow 9), else public only
+    Ctrl->>Svc: search(criteria, viewer)
+    Svc->>Svc: view = FULL if viewer sees everything or owns criteria.vendorId, else PUBLIC
     Svc->>PDB: SELECT id FROM categories WHERE id = ? OR parent_id = ?
     PDB-->>Svc: [Electronics, Audio, Wearables]
     par page query
-        Svc->>PDB: SELECT ... WHERE status='ACTIVE' AND vendor_active AND category_id IN (...) AND name LIKE ... ORDER BY price LIMIT 20
+        Svc->>PDB: SELECT ... WHERE status='ACTIVE' AND vendor_active (PUBLIC only) AND category_id IN (...) AND name LIKE ... ORDER BY price LIMIT 20
     and count query
         Svc->>PDB: SELECT COUNT(*) ... same WHERE
     end
@@ -46,9 +51,9 @@ sequenceDiagram
     par primary images
         Svc->>PDB: SELECT ... FROM product_images WHERE product_id IN (...) AND is_primary
     and store names (one call per page)
-        Svc->>VS: POST /internal/v1/vendors/batch {vendorIds}
+        Svc->>VS: POST /internal/vendors/batch {vendorIds}
     and stock (one call per page)
-        Svc->>IS: POST /internal/v1/inventory/availability {productIds}
+        Svc->>IS: POST /internal/inventory/availability {productIds}
     end
 
     alt all downstreams OK
@@ -68,6 +73,7 @@ sequenceDiagram
 ```
 
 **Notes**
+- **One endpoint, two views.** In the public view the filter is pinned to `status = ACTIVE AND vendor_active = true` and the `status` parameter is ignored. With `products:read` (forwarded by the gateway in `X-User-Permissions`; read from the Reactor context, so it widens the view even without `X-User-Id`), or with `store:manage` and `vendorId` equal to the caller's own store (the owner view that replaced `GET /api/vendor/products`), the filter drops both conditions, honours `status`, allows `sort=updatedAt`, and each item carries the managed fields (`vendorId`, `sku`, `status`, `vendorActive`, `createdAt`, `updatedAt`). The response stays `PageResponse<ProductSummaryResponse>`. A `store:manage` caller passing another store's `vendorId` gets the public view of that store; without `vendorId` no vendor lookup is made.
 - Exactly **one** vendor call and **one** inventory call per page, no matter the page size (≤ 100 ids, matching the batch limits). An empty page makes no downstream calls.
 - The enrichment calls run in parallel (`Mono.zip`), so latency ≈ the slowest of the three, capped by the 2 s timeout.
 - Fallbacks use `onErrorResume` on each enrichment `Mono` **separately**, so one failing dependency never hides the other's data. Degraded responses are still `200`.
@@ -86,10 +92,12 @@ sequenceDiagram
     participant VS as vendor-service
     participant IS as inventory-service
 
-    C->>GW: GET /api/v1/products/9f1c2d3e-...
-    GW->>PS: forward
-    PS->>PDB: SELECT * FROM products WHERE id = ? AND status = 'ACTIVE' AND vendor_active = TRUE
-    alt not found, INACTIVE or vendor suspended
+    C->>GW: GET /api/products/9f1c2d3e-...
+    GW->>PS: forward (gateway rule catalog-public)
+    PS->>PS: viewer = everything (products:read), owner(own vendorId) (store:manage + X-User-Id, see flow 9), else public only
+    PS->>PDB: SELECT * FROM products WHERE id = ?
+    PS->>PS: view = FULL if viewer sees everything or owns product.vendorId, else PUBLIC (then status = ACTIVE and vendor_active required)
+    alt not found (PUBLIC: also INACTIVE or vendor suspended)
         PDB-->>PS: empty
         PS-->>C: 404 PRODUCT_NOT_FOUND
     else visible
@@ -101,9 +109,9 @@ sequenceDiagram
         and
             PS->>PDB: category + parent (breadcrumb)
         and
-            PS->>VS: POST /internal/v1/vendors/batch {vendorIds [vendorId]}
+            PS->>VS: POST /internal/vendors/batch {vendorIds [vendorId]}
         and
-            PS->>IS: POST /internal/v1/inventory/availability {productIds [id]}
+            PS->>IS: POST /internal/inventory/availability {productIds [id]}
         end
         alt inventory OK
             IS-->>PS: [{availableQuantity 48, inStock true}]
@@ -119,34 +127,34 @@ sequenceDiagram
 ```
 
 **Notes**
-- Visibility is checked **in the SQL** (`status` + `vendor_active`), not loaded and then compared.
+- In the public view an `INACTIVE` or suspended product is `404`. With `products:read`, or for the owning store with `store:manage`, the product is returned in any status, and the body adds `vendorId`, `status` and `vendorActive`. A bearer token, when sent, is validated on this public `GET` too, so the owner is known; an invalid token is `401`.
 - The breadcrumb is built from at most two category rows (child + parent). The category tree is small enough to cache in memory later if needed (not required now).
 - Vendor-service failure degrades to `vendor: {id}`, the same as in search.
 
-## 3. Vendor creates a product
+## 3. Owner creates a product
 
 ```mermaid
 sequenceDiagram
     autonumber
     actor V as Vendor
     participant GW as api-gateway
-    participant Ctrl as VendorProductController
-    participant Svc as VendorProductService
+    participant Ctrl as ProductManagementController
+    participant Svc as ProductManagementService
     participant VCS as VendorContextService
     participant VS as vendor-service
     participant PDB as product_db
     participant IC as InventoryClient
     participant IS as inventory-service
 
-    V->>GW: POST /api/v1/vendor/products {sku, name, price, mrp, categoryId, initialStock 50, attributes}
-    GW->>Ctrl: forward (JWT roles USER, VENDOR)
-    Ctrl->>Ctrl: @PreAuthorize hasRole VENDOR + @Valid body
+    V->>GW: POST /api/products {sku, name, price, mrp, categoryId, initialStock 50, attributes}
+    GW->>Ctrl: forward (gateway rule product-create passed: caller holds store:manage) + X-User-* headers
+    Ctrl->>Ctrl: currentUser from GatewayUserFilter (no X-User-Id → 401 UNAUTHORIZED), @Valid body
     Ctrl->>Svc: create(currentUser, request)
     Svc->>VCS: requireApprovedVendor(userId)
     alt cache hit (under 60s old)
         VCS-->>Svc: VendorSummaryDto
     else cache miss
-        VCS->>VS: GET /internal/v1/vendors/by-user/{userId}
+        VCS->>VS: GET /internal/vendors/by-user/{userId}
         VS-->>VCS: {id, storeName, status}
         VCS->>VCS: cache for 60s
     end
@@ -171,12 +179,12 @@ sequenceDiagram
                     PDB-->>Svc: COMMIT
                 end
                 Svc->>IC: createInventory(productId, vendorId, 50, 5)
-                IC->>IS: POST /internal/v1/inventory
+                IC->>IS: POST /internal/inventory
                 alt 201 created (or 409 INVENTORY_ALREADY_EXISTS from an earlier attempt)
                     IS-->>IC: InventoryDto
                     IC-->>Svc: InventoryDto
                     Svc-->>Ctrl: ManagedProductResponse with inventory
-                    Ctrl-->>V: 201 Created + Location /api/v1/products/{id}
+                    Ctrl-->>V: 201 Created + Location /api/products/{id}
                 else 5xx, connect error, circuit open or timeout (after 2 retries)
                     IS--xIC: failure
                     IC-->>Svc: DownstreamUnavailable or DownstreamTimeout
@@ -206,7 +214,7 @@ sequenceDiagram
 sequenceDiagram
     autonumber
     actor V as Vendor
-    participant Ctrl as VendorProductImageController
+    participant Ctrl as ProductImageController
     participant Svc as ProductImageService
     participant Val as ImageValidator
     participant PDB as product_db
@@ -291,7 +299,7 @@ sequenceDiagram
     participant PDB as product_db
     participant GH as GitHub API
 
-    V->>PS: DELETE /api/v1/vendor/products/{productId}/images/{imageId}
+    V->>PS: DELETE /api/products/{productId}/images/{imageId}
     PS->>PS: requireApprovedVendor
     PS->>PDB: product WHERE id = ? AND vendor_id = ?
     alt product not owned
@@ -333,20 +341,20 @@ sequenceDiagram
 - Promoting the next primary happens in the same transaction as the delete, so readers never see a product with images but no primary.
 - Deleting removes the file from the branch only. It stays in git history (public repo, see the limitations table in 03-api-endpoints.md #9).
 
-## 6. Admin creates and deletes categories
+## 6. Category management: create and delete
 
 ```mermaid
 sequenceDiagram
     autonumber
-    actor A as Admin
+    actor A as Catalog manager
     participant GW as api-gateway
     participant PS as product-service
     participant PDB as product_db
 
-    A->>GW: POST /api/v1/admin/categories {name "Smart Speakers", parentId Electronics}
-    GW->>PS: forward (JWT permissions include categories:manage)
-    PS->>PS: PreAuthorize hasAuthority categories:manage (missing → 403 FORBIDDEN)
-    PS->>PS: validate, slug = smart-speakers
+    A->>GW: POST /api/categories {name "Smart Speakers", parentId Electronics}
+    GW->>GW: gateway rule categories-manage (no categories:manage → 403 FORBIDDEN, request never reaches PS)
+    GW->>PS: forward (X-User-Id, X-User-Roles, X-User-Permissions)
+    PS->>PS: CategoryManagementController: validate, slug = smart-speakers
     PS->>PDB: EXISTS categories WHERE slug = ?
     alt slug taken
         PS-->>A: 409 CATEGORY_ALREADY_EXISTS
@@ -369,7 +377,8 @@ sequenceDiagram
         end
     end
 
-    A->>GW: DELETE /api/v1/admin/categories/{Audio}
+    A->>GW: DELETE /api/categories/{Audio}
+    GW->>GW: gateway rule categories-manage
     GW->>PS: forward
     PS->>PDB: SELECT category
     alt unknown
@@ -390,7 +399,7 @@ sequenceDiagram
 ```
 
 **Notes**
-- "Admin" here is any caller holding `categories:manage`: system `ADMIN` or a custom role such as `CATALOG_MANAGER` ([07-roles-and-permissions.md](../01-cross-cutting/07-roles-and-permissions.md)). The `DELETE` goes through the same `hasAuthority('categories:manage')` check.
+- "Catalog manager" here is any caller holding `categories:manage`: system `ADMIN` or a custom role that was granted it ([07-roles-and-permissions.md](../01-cross-cutting/07-roles-and-permissions.md)). The check is gateway rule `categories-manage` for `POST`, `PUT` and `DELETE`; product-service itself has no permission check on these endpoints.
 - Depth is checked in code (parent must be top-level), and **leaf-only products** are protected by refusing a child under a parent that holds products.
 - `ON DELETE RESTRICT` FKs (`fk_categories_parent`, `fk_products_category`) back up the emptiness check if a product is inserted between the check and the delete. The FK violation is mapped to `409 CATEGORY_NOT_EMPTY`.
 - Categories are not soft-deleted: deactivate with `PUT … active:false` to hide one that still has products.
@@ -401,31 +410,26 @@ sequenceDiagram
 sequenceDiagram
     autonumber
     participant CS as cart-service or order-service
-    participant F as InternalTokenFilter
     participant PS as InternalProductController
     participant Svc as InternalProductService
     participant PDB as product_db
 
-    CS->>F: POST lb://product-service/internal/v1/products/batch {productIds x3} + X-Internal-Token
-    alt token missing or wrong
-        F-->>CS: 401 INVALID_INTERNAL_TOKEN
-    else valid
-        F->>PS: pass
-        PS->>PS: @Valid 1 to 100 UUIDs
-        PS->>Svc: findSnapshots(request)
-        Svc->>PDB: SELECT * FROM products WHERE id IN (...) (no status filter)
-        Svc->>PDB: SELECT * FROM product_images WHERE product_id IN (...) AND is_primary = 1
-        Svc->>Svc: purchasable = status ACTIVE and vendorActive, omit unknown ids
-        Svc-->>PS: Flux of ProductSnapshotResponse
-        PS-->>CS: 200 [snapshot, snapshot] (unknown id omitted)
-    end
+    CS->>PS: POST http://localhost:8083/internal/products/batch {productIds x3} + X-Correlation-Id (X-User-Id if serving a gateway user)
+    Note over PS: no token check, reachable only on 127.0.0.1 / the private network
+    PS->>PS: @Valid 1 to 100 UUIDs
+    PS->>Svc: findSnapshots(request)
+    Svc->>PDB: SELECT * FROM products WHERE id IN (...) (no status filter)
+    Svc->>PDB: SELECT * FROM product_images WHERE product_id IN (...) AND is_primary = 1
+    Svc->>Svc: purchasable = status ACTIVE and vendorActive, omit unknown ids
+    Svc-->>PS: Flux of ProductSnapshotResponse
+    PS-->>CS: 200 [snapshot, snapshot] (unknown id omitted)
     Note over CS: cart shows "no longer available" when purchasable is false or id missing
     Note over CS: order-service rejects checkout with 409 PRODUCT_NOT_PURCHASABLE
 ```
 
 **Notes**
 - Two indexed queries (`PRIMARY` and `idx_product_images_product`) regardless of the batch size (≤ 100).
-- Read-only and safe to retry: callers use 2 s timeout, 2 retries, circuit breaker `product` ([03-inter-service-communication.md §2](../01-cross-cutting/03-inter-service-communication.md#2-webclient-setup-shopmcp-common--internalwebclientconfig)).
+- Read-only and safe to retry: callers use 2 s timeout, 2 retries, circuit breaker `product` ([03-inter-service-communication.md §2](../01-cross-cutting/03-inter-service-communication.md#2-webclient-setup-clientinternalwebclientfactory-in-each-service)).
 - Inactive and hidden products **are** returned (with `purchasable: false`) so callers can explain why a line cannot be bought. Only unknown ids are omitted.
 - product-service makes no downstream calls here, so there is no risk of a call cycle.
 
@@ -441,23 +445,23 @@ sequenceDiagram
     actor C as Customer
     participant CS as cart-service
 
-    A->>VS: POST /api/v1/admin/vendors/{vendorId}/suspend
+    A->>VS: POST /api/vendors/{vendorId}/suspend
     VS->>VS: status SUSPENDED
-    VS->>PS: PATCH /internal/v1/products/by-vendor/{vendorId}/visibility {vendorActive false}
+    VS->>PS: PATCH /internal/products/by-vendor/{vendorId}/visibility {vendorActive false}
     PS->>PDB: UPDATE products SET vendor_active = 0, version = version + 1 WHERE vendor_id = ? AND vendor_active = 1
     PDB-->>PS: 12 rows
     PS-->>VS: 200 {updatedCount 12}
     VS-->>A: 200 vendor SUSPENDED
 
-    C->>PS: GET /api/v1/products?vendorId={vendorId}
+    C->>PS: GET /api/products?vendorId={vendorId}
     PS-->>C: 200 empty page (vendor_active filter)
-    C->>PS: GET /api/v1/products/{oneOfThem}
+    C->>PS: GET /api/products/{oneOfThem}
     PS-->>C: 404 PRODUCT_NOT_FOUND
-    CS->>PS: POST /internal/v1/products/batch
+    CS->>PS: POST /internal/products/batch
     PS-->>CS: snapshots with purchasable false
 
     Note over A,PS: Later, the admin reactivates the vendor
-    A->>VS: POST /api/v1/admin/vendors/{vendorId}/reactivate
+    A->>VS: POST /api/vendors/{vendorId}/reactivate
     VS->>PS: PATCH .../visibility {vendorActive true}
     PS->>PDB: UPDATE products SET vendor_active = 1 ... WHERE vendor_id = ? AND vendor_active = 0
     PS-->>VS: 200 {updatedCount 12}
@@ -476,7 +480,7 @@ sequenceDiagram
 ```mermaid
 sequenceDiagram
     autonumber
-    participant Svc as VendorProductService or ProductImageService
+    participant Svc as ProductManagementService, ProductImageService or CatalogViewerResolver
     participant VCS as VendorContextService
     participant Cache as Caffeine AsyncCache (60s TTL)
     participant VC as VendorClient
@@ -488,7 +492,7 @@ sequenceDiagram
         Cache-->>VCS: VendorSummaryDto
     else miss (single in-flight load per userId)
         VCS->>VC: findByUserId(userId)
-        VC->>VS: GET /internal/v1/vendors/by-user/{userId} (2s, 2 retries, circuit vendor)
+        VC->>VS: GET /internal/vendors/by-user/{userId} (2s, 2 retries, circuit vendor)
         alt 200
             VS-->>VC: {id, userId, storeName, status}
             VC-->>VCS: dto, cached for 60s
@@ -510,33 +514,34 @@ sequenceDiagram
 **Notes**
 - The cache stores the whole `VendorSummaryDto` (including non-approved statuses), so a pending vendor hammering the API doesn't hit vendor-service on every call. Errors and 404s are **not** cached.
 - `AsyncCache.get(key, loader)` returns a shared `CompletableFuture`, bridged with `Mono.fromFuture`. Concurrent requests for the same user trigger one remote call.
-- The JWT has no `vendorId` by design ([02-authentication-authorization.md §2](../01-cross-cutting/02-authentication-authorization.md#2-jwt-design)), so this lookup is the only source of the vendor's id.
+- `CatalogViewerResolver` (owner view on `GET /api/products` with `vendorId`, and on `GET /api/products/{productId}`) uses the same lookup, but turns `403 VENDOR_NOT_ACTIVE` into the public view instead of failing the read.
+- The ID token, and so the gateway's `X-User-*` headers, carry no `vendorId` by design ([02-authentication-authorization.md §2](../01-cross-cutting/02-authentication-authorization.md#2-jwt-design)), so this lookup (keyed by `X-User-Id`) is the only source of the vendor's id. `VendorClient` forwards that `X-User-Id` and `X-Correlation-Id`, no token.
 
 ## 10. State diagrams
 
 ### 10.1 Product visibility
 
-`status` (vendor/admin controlled) and `vendor_active` (vendor-service controlled) are independent. A product is publicly visible and purchasable only in `ACTIVE + vendor active`.
+`status` (vendor or moderator controlled) and `vendor_active` (vendor-service controlled) are independent. A product is publicly visible and purchasable only in `ACTIVE + vendor active`.
 
 ```mermaid
 stateDiagram-v2
-    [*] --> Visible : vendor creates (ACTIVE, vendor_active true)
+    [*] --> Visible : owner creates (ACTIVE, vendor_active true)
     state "ACTIVE + vendor active (visible, purchasable)" as Visible
     state "INACTIVE + vendor active (hidden)" as Inactive
     state "ACTIVE + vendor suspended (hidden)" as SuspendedActive
     state "INACTIVE + vendor suspended (hidden)" as SuspendedInactive
 
-    Visible --> Inactive : PATCH status INACTIVE (vendor or admin)
+    Visible --> Inactive : PATCH status INACTIVE (owner or moderator)
     Inactive --> Visible : PATCH status ACTIVE
     Visible --> SuspendedActive : visibility vendorActive false
     SuspendedActive --> Visible : visibility vendorActive true
     Inactive --> SuspendedInactive : visibility vendorActive false
     SuspendedInactive --> Inactive : visibility vendorActive true
-    SuspendedActive --> SuspendedInactive : admin PATCH status INACTIVE
-    SuspendedInactive --> SuspendedActive : admin PATCH status ACTIVE
+    SuspendedActive --> SuspendedInactive : moderator PATCH status INACTIVE
+    SuspendedInactive --> SuspendedActive : moderator PATCH status ACTIVE
 ```
 
-> Vendor status changes are blocked while the vendor is suspended (`VENDOR_NOT_ACTIVE`), so only an admin can move between the two "suspended" states. There is no terminal state: products are never hard-deleted through the API.
+> Owner status changes are blocked while the vendor is suspended (`VENDOR_NOT_ACTIVE`), so only a moderator (`PATCH /api/products/{productId}/status` with `products:moderate`, gateway rule `product-status`) can move between the two "suspended" states. There is no terminal state: products are never hard-deleted through the API.
 
 ### 10.2 Product image lifecycle
 
@@ -556,3 +561,43 @@ stateDiagram-v2
     Deleted --> [*]
     OrphanFile --> [*] : future sweeper
 ```
+
+## 11. One status endpoint: moderation or owner rules
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor U as Moderator or shop owner
+    participant GW as api-gateway
+    participant Ctrl as ProductManagementController
+    participant Svc as ProductManagementService
+    participant Mod as ProductModerationService
+    participant VCS as VendorContextService
+    participant PDB as product_db
+
+    U->>GW: PATCH /api/products/{productId}/status {status, reason}
+    GW->>GW: rule product-status: products:moderate or store:manage, else 403
+    GW->>Ctrl: forward with X-User-Id + X-User-Permissions
+    Ctrl->>Ctrl: currentUser from GatewayUserFilter (no X-User-Id → 401 UNAUTHORIZED)
+    Ctrl->>Svc: changeStatus(currentUser, productId, request)
+    alt permissions contain products:moderate
+        Svc->>Mod: changeStatus(moderator, productId, request)
+        Mod->>PDB: findById (any store)
+        Mod-->>U: 200 ManagedProductResponse, or 404 if unknown
+    else permissions contain store:manage
+        Svc->>VCS: requireApprovedVendor (flow 9)
+        Svc->>PDB: findByIdAndVendorId(productId, ownVendorId)
+        alt own product
+            Svc->>PDB: update status (ownership re-checked)
+            Svc-->>U: 200 ManagedProductResponse
+        else another store or unknown
+            Svc-->>U: 404 PRODUCT_NOT_FOUND
+        end
+    else neither
+        Svc-->>U: 403 FORBIDDEN
+    end
+```
+
+**Notes**
+- Both branches share `UpdateProductStatusRequest` (`status` required, `reason` ≤ 500 and logged only) and return `ManagedProductResponse`.
+- A caller holding both permissions gets the moderation rules.

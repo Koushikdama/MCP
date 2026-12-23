@@ -77,11 +77,11 @@ One row per charge attempt that reached the provider, successful or declined. A 
 |---|---|---|
 | `PRIMARY` | `id` | Lookup by id (`findByIdAndUserId` uses the PK, then checks `user_id`) |
 | `uk_payments_idempotency_key` | `idempotency_key` | One payment per key. Serves the replay lookup and turns a concurrent duplicate into MySQL error 1062 |
-| `idx_payments_order_id` | `order_id` | `GET /api/v1/payments?orderId=` (few rows per order, `user_id` filtered after the seek) and admin `orderId` filter |
-| `idx_payments_user_id` | `user_id` | Admin `userId` filter |
-| `idx_payments_status_created_at` | `status, created_at` | Admin ledger: `WHERE status = ? AND created_at BETWEEN ? AND ? ORDER BY created_at DESC` |
+| `idx_payments_order_id` | `order_id` | `GET /api/payments?orderId=` own view (few rows per order, `user_id` filtered after the seek) and the `orderId` filter of the `payments:read` ledger view |
+| `idx_payments_user_id` | `user_id` | `userId` filter of the ledger view (`GET /api/payments` with `payments:read`) |
+| `idx_payments_status_created_at` | `status, created_at` | Ledger view (`payments:read`): `WHERE status = ? AND created_at BETWEEN ? AND ? ORDER BY created_at DESC` |
 
-> An admin listing **without** a status filter sorts on `created_at` with a filesort. That is fine at mock scale. Add `idx_payments_created_at` in a `V2__` migration if the ledger grows large.
+> A ledger listing **without** a status filter sorts on `created_at` with a filesort. That is fine at mock scale. Add `idx_payments_created_at` in a `V2__` migration if the ledger grows large.
 
 **Java entity sketch**
 

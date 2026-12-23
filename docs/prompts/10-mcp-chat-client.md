@@ -9,7 +9,7 @@ and how to add per-request headers to MCP client calls. Resolve the "⚠️ VERI
 
 Implement exactly:
 - Flyway from the ER doc (conversations, chat_messages) with R2DBC repositories (no blocking JDBC chat memory).
-- POST /api/v1/chat and POST /api/v1/chat/stream (SSE events as documented), conversation list/detail/delete with ownership.
+- POST /api/chat and POST /api/chat/stream (SSE events as documented), conversation list/detail/delete with ownership.
 - Per request: roles + permissions from the JWT → ToolAccessPolicy filters MCP tools via shopmcp-common ToolAccessRules → ChatClient
   with only the allowed tools, the documented system prompt (first name + roles, never the token), the last 20 messages,
   max 8 tool iterations, 60 s LLM timeout.

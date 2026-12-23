@@ -36,8 +36,8 @@ Then **one section per endpoint**, always in this order:
 ### <n>. <Title>
 | | |
 |---|---|
-| Method & path | `POST /api/v1/...` |
-| Via gateway | `http://localhost:8080/api/v1/...` |
+| Method & path | `POST /api/...` |
+| Via gateway | `http://localhost:8080/api/...` |
 | Access | 🌐 / 👤 / 🏪 / 🛡️ (+ ownership rule) |
 | Idempotent | yes/no (+ how) |
 

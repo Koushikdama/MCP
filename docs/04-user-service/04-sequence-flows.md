@@ -20,8 +20,9 @@ Participants used below:
 
 Contents:
 1. [Sign up](#1-sign-up)
-2. [Sign in (all branches)](#2-sign-in-all-branches)
-3. [Refresh: rotation and reuse detection](#3-refresh-rotation-and-reuse-detection)
+2. [Sign in (password and OAuth2 + PKCE)](#2-sign-in-password-and-oauth2--pkce)
+    - [2.1 Continue with Google](#21-continue-with-google)
+3. [Refresh](#3-refresh)
 4. [Sign out](#4-sign-out)
 5. [Change password](#5-change-password)
 6. [Add address (limit and default)](#6-add-address-limit-and-default)
@@ -36,11 +37,13 @@ Contents:
 15. [Token issue with permission expansion](#15-token-issue-with-permission-expansion)
 16. [Support agent end to end](#16-support-agent-end-to-end)
 17. [Internal: grant VENDOR (from vendor-service)](#17-internal-grant-vendor-from-vendor-service)
-18. [JWKS fetch and key rotation](#18-jwks-fetch-and-key-rotation)
+18. [Caller identity from gateway headers](#18-caller-identity-from-gateway-headers)
 19. [Admin bootstrap at startup](#19-admin-bootstrap-at-startup)
 20. [State diagrams](#20-state-diagrams)
 
 ---
+
+> **Public auth lives in the api-gateway.** Flows 1–4 start at the gateway's own `/api/auth/*` and `/oauth2/*` endpoints. The gateway calls Firebase's REST APIs (Identity Toolkit, Secure Token) with the Web API key, then calls user-service's internal auth endpoints directly (no token; `/internal/**` is protected by the network, see flow 18). user-service keeps everything that needs Firebase Admin credentials or Firestore. Endpoint details: [03 §29–32](03-api-endpoints.md#29-create-an-account). Extra participants in flows 1–4: `FB` = Firebase REST (Identity Toolkit `accounts:signInWithPassword`, Secure Token `token`), `FA` = Firebase Auth via the Admin SDK, `FS` = Firestore `users` collection.
 
 ## 1. Sign up
 
@@ -50,179 +53,210 @@ sequenceDiagram
     actor C as Client
     participant GW as api-gateway
     participant US as user-service
-    participant PW as PasswordService
-    participant DB as user_db
+    participant FA as Firebase Auth (Admin SDK)
+    participant FS as Firestore
     participant NS as notification-service
 
-    C->>GW: POST /api/v1/auth/signup {firstName, lastName, email, password, phone}
-    GW->>US: forward (public route, no JWT needed)
-    US->>US: Bean Validation, trim names, lowercase email
+    C->>GW: POST /api/auth/signup {firstName, lastName, email, password, phone}
+    GW->>US: POST /internal/auth/accounts same body (no token, network-protected)
+    US->>US: Bean Validation, lowercase email
     alt invalid body
-        US-->>C: 400 VALIDATION_FAILED
+        US-->>GW: 400 VALIDATION_FAILED
     end
-    US->>PW: validatePolicy(password, email)
+    US->>US: PasswordPolicy.check(password, email)
     alt policy not met
-        PW-->>US: WeakPasswordException
-        US-->>C: 400 WEAK_PASSWORD
+        US-->>GW: 400 WEAK_PASSWORD
     end
-    US->>DB: SELECT EXISTS users WHERE email = ?
+    US->>FA: createUser(uid = new UUID, email, password, displayName, emailVerified false)
     alt email already registered
-        US-->>C: 409 EMAIL_ALREADY_EXISTS
-    else new email
-        US->>PW: hash(password)
-        PW->>PW: BCrypt strength 12 on boundedElastic
-        PW-->>US: password_hash
-        rect rgb(235, 245, 255)
-            Note over US,DB: @Transactional
-            US->>DB: INSERT users (status ACTIVE, failed_login_attempts 0)
-            US->>DB: INSERT user_roles (USER, granted_by SYSTEM)
-        end
-        alt duplicate key on uk_users_email (concurrent signup)
-            US-->>C: 409 EMAIL_ALREADY_EXISTS
+        FA-->>US: EMAIL_EXISTS
+        US-->>GW: 409 EMAIL_ALREADY_EXISTS
+    else created
+        US->>FA: setCustomUserClaims(uid, roles [USER], permissions [])
+        US->>FS: create users/{uid} (status ACTIVE, roles [USER])
+        alt claims or document write failed
+            US->>FA: deleteUser(uid) (compensation, ERROR log if it fails)
+            US-->>GW: original error (for example 503 DOWNSTREAM_UNAVAILABLE)
         else committed
-            US--)NS: POST /internal/v1/notifications WELCOME (fire-and-forget, 2s timeout)
-            US-->>C: 201 Created, Location /api/v1/users/me, UserResponse (no tokens)
-            alt notification-service OK
-                NS-->>US: 202 {accepted 1}
-            else down, timeout or circuit open
-                US->>US: log WARN, swallow error
-            end
+            US--)NS: POST /internal/notifications WELCOME (fire-and-forget)
+            US-->>GW: 201 UserResponse (no tokens)
         end
     end
+    GW-->>C: gateway signup response (see api-gateway docs)
 ```
 
 **Notes**
-- The user row and the `USER` role are written in **one transaction**; a user without a role can never exist.
-- The welcome call starts only **after commit**, so notification-service can immediately read the user via `GET /internal/v1/users/{userId}` to resolve the email. That callback is not a synchronous cycle: signup has already responded.
-- The notification call is not retried (non‑idempotent write without a key) and its failure never changes the `201`.
-- `EMAIL_ALREADY_EXISTS` is safe to reveal here (signup must say so); sign‑in is where enumeration is prevented.
+- The Firebase uid **is** the user id, so the gateway can map any Firebase `localId` / `user_id` straight to `/internal/auth/sessions`.
+- The compensation keeps Firebase Auth and Firestore in step: no Firebase account without a profile document.
+- The welcome call never changes the `201`.
+- The new Firebase user's email is **not verified**. The gateway sends the Firebase verification link; until the user opens it, password sign-in is refused with `403 EMAIL_NOT_VERIFIED` (flow 2).
 
 ---
 
-## 2. Sign in (all branches)
+## 2. Sign in (password and OAuth2 + PKCE)
 
 ```mermaid
 sequenceDiagram
     autonumber
     actor C as Client
     participant GW as api-gateway
+    participant FB as Firebase REST
     participant US as user-service
-    participant PW as PasswordService
-    participant DB as user_db
-    participant RT as RefreshTokenService
-    participant TS as TokenService
+    participant FS as Firestore
+    participant FA as Firebase Auth (Admin SDK)
 
-    C->>GW: POST /api/v1/auth/signin {email, password}
-    GW->>GW: rate limit per IP
-    GW->>US: forward with X-Forwarded-For, User-Agent
-    US->>US: lowercase email, build ClientInfo
-    US->>DB: SELECT users WHERE email = ?
-    alt user not found
-        US->>PW: dummyCheck(password)
-        PW->>PW: BCrypt matches against fixed dummy hash
-        US-->>C: 401 INVALID_CREDENTIALS
-    else locked_until is after now
-        US->>US: log WARN signin while locked
-        US-->>C: 423 ACCOUNT_LOCKED (detail has unlock time)
-    else status DISABLED
-        US-->>C: 403 ACCOUNT_DISABLED
-    else candidate user
-        US->>PW: matches(password, password_hash)
-        PW-->>US: true or false
-        alt wrong password
-            US->>DB: UPDATE users atomic counter (5th failure sets locked_until now+15m, counter 0)
-            opt this attempt set the lock
-                US->>US: log WARN Account locked (userId)
+    C->>GW: POST /api/auth/signin {email, password} or /oauth2/* login step
+    GW->>FB: accounts:signInWithPassword?key=WEB_API_KEY
+    alt bad credentials, disabled in Firebase or throttled
+        FB-->>GW: 400 INVALID_LOGIN_CREDENTIALS / USER_DISABLED / TOO_MANY_ATTEMPTS_TRY_LATER
+        GW-->>C: gateway error (user-service is not called)
+    else accepted
+        FB-->>GW: {localId, idToken, refreshToken, expiresIn}
+        GW->>US: POST /internal/auth/sessions {userId: localId, signIn: true}
+        US->>FS: get users/{userId}
+        alt no document
+            US-->>GW: 404 USER_NOT_FOUND
+        else status DISABLED
+            US-->>GW: 403 ACCOUNT_DISABLED
+        else active
+            US->>FA: getUser(userId)
+            alt email not verified
+                US-->>GW: 403 EMAIL_NOT_VERIFIED (nothing recorded)
             end
-            US-->>C: 401 INVALID_CREDENTIALS
-        else correct password
-            rect rgb(235, 245, 255)
-                Note over US,DB: @Transactional
-                US->>DB: UPDATE users SET failed_login_attempts 0, locked_until NULL, last_login_at now
-                US->>DB: SELECT role FROM user_roles WHERE user_id = ?
-                US->>US: PermissionResolver.resolve(roles), see flow 15
-                US->>RT: issue(userId, new familyId, clientInfo)
-                RT->>RT: 32 random bytes to base64url, SHA-256 hex
-                RT->>DB: INSERT refresh_tokens (token_hash, family_id, expires_at now+7d)
-                RT-->>US: raw refresh token
+            US->>US: PermissionResolver.load()
+            opt claimsStale is true
+                US->>FA: setCustomUserClaims(roles, permissions)
+                US->>FS: claimsStale = false
             end
-            US->>TS: createAccessToken(user, authorities)
-            TS->>TS: RS256 sign with kid, exp now+15m, jti, claims roles + permissions
-            TS-->>US: access JWT
-            US-->>C: 200 {accessToken, refreshToken, tokenType Bearer, expiresIn 900, user with roles + permissions}
+            US->>FS: lastLoginAt = now
+            US-->>GW: 200 {user {id, email, firstName, lastName, roles, permissions}, claimsChanged}
+            opt claimsChanged is true
+                GW->>FB: token?key=WEB_API_KEY (grant_type refresh_token)
+                FB-->>GW: new idToken with the new claims
+            end
+            GW-->>C: tokens + user (or the OAuth2 authorization code, exchanged later with the PKCE verifier)
         end
     end
 ```
 
 **Notes**
-- Check order is fixed by the contract: exists → locked → disabled → password. Unknown email and wrong password give the **same** body and similar latency (dummy BCrypt).
-- The failed‑attempt update is **one SQL statement** (no read‑modify‑write), so parallel guesses cannot skip the lock. MySQL evaluates `SET` left to right, so `locked_until` is computed from the old counter.
-- The 5th wrong attempt still answers `401`; attempts 6+ within 15 minutes answer `423` without checking the password.
-- A lock expires lazily: once `locked_until` is in the past the user is treated as unlocked; a success clears the column.
-- Each successful sign‑in starts a **new family**, so signing out on one device does not sign out another.
+- Password checks, lockout and throttling are Firebase's job; user-service never sees the password on sign‑in.
+- `claimsChanged` is `true` only when a stale‑claims push succeeded. A failed push keeps `claimsStale` set (retried at the next session) and returns `false`.
+- The `user` block holds the **effective** permissions, the same values as the `permissions` claim.
+- **Verification rule:** with `signIn: true` the Firebase user's `emailVerified` must be `true`, else `403 EMAIL_NOT_VERIFIED` (title "Email not verified"). The disabled check comes first, so a disabled account always gets `ACCOUNT_DISABLED`. A refresh (`signIn: false`, flow 3) never checks verification.
 
 ---
 
-## 3. Refresh: rotation and reuse detection
+## 2.1 Continue with Google
 
 ```mermaid
 sequenceDiagram
     autonumber
     actor C as Client
-    actor A as Attacker
+    participant GW as api-gateway
+    participant G as Google OAuth
     participant US as user-service
-    participant RT as RefreshTokenService
-    participant DB as user_db
-    participant TS as TokenService
+    participant FI as Firestore federated_identities
+    participant FS as Firestore users
+    participant FA as Firebase Auth (Admin SDK)
+    participant FB as Firebase REST
 
-    C->>US: POST /api/v1/auth/refresh {refreshToken R1}
-    US->>RT: validateForRotation(R1)
-    RT->>DB: SELECT refresh_tokens WHERE token_hash = sha256(R1)
-    alt not found or expired
-        RT-->>US: InvalidRefreshTokenException
-        US-->>C: 401 INVALID_REFRESH_TOKEN
-    else revoked with reason ROTATED (reuse)
-        RT->>DB: UPDATE refresh_tokens SET revoked_at now, reason REUSE_DETECTED WHERE family_id = ? AND revoked_at IS NULL
-        RT->>RT: log WARN refresh token reuse (userId, familyId)
-        US-->>C: 401 INVALID_REFRESH_TOKEN
-    else revoked for another reason
-        US-->>C: 401 INVALID_REFRESH_TOKEN
-    else active token
-        US->>DB: SELECT users and user_roles for token.user_id
-        US->>US: PermissionResolver.resolve(current roles)
-        alt user DISABLED
-            US->>RT: revokeFamily(familyId, USER_DISABLED)
-            US-->>C: 403 ACCOUNT_DISABLED
-        else user ACTIVE
-            rect rgb(235, 245, 255)
-                Note over RT,DB: @Transactional
-                RT->>DB: UPDATE R1 SET revoked_at now, reason ROTATED, replaced_by R2.id WHERE id = R1.id AND revoked_at IS NULL
-                alt 0 rows updated (parallel refresh won the race)
-                    RT->>DB: revoke whole family (REUSE_DETECTED)
-                    US-->>C: 401 INVALID_REFRESH_TOKEN
-                else 1 row updated
-                    RT->>DB: INSERT R2 (same family_id, expires_at now+7d)
+    C->>GW: Continue with Google
+    GW->>G: authorization code flow (gateway client id / secret)
+    G-->>GW: code, then id_token (validated by the gateway)
+    GW->>US: POST /internal/auth/federated-sessions {provider google.com, subject, email, emailVerified, firstName, lastName}
+    alt provider is not google.com
+        US-->>GW: 400 VALIDATION_FAILED
+    else emailVerified is false
+        US-->>GW: 403 EMAIL_NOT_VERIFIED
+    else accepted
+        US->>FI: get federated_identities/google.com:{subject}
+        alt link exists
+            US->>FS: get users/{userId}
+        else no link
+            US->>FA: getUserByEmail(email)
+            alt Firebase user exists
+                US->>FS: get users/{uid}
+                opt its email is not verified
+                    US->>FA: updateUser(emailVerified true, password = random 32-byte secret)
+                    US->>FA: revokeRefreshTokens(uid)
+                    US->>US: WARN log (userId only)
                 end
+                US->>FI: create link {userId, provider, subject, email, linkedAt}
+            else unknown email
+                US->>FA: createUser(uid = new UUID, email, no password, emailVerified true)
+                US->>FA: setCustomUserClaims(roles [USER], permissions [])
+                US->>FS: create users/{uid} (compensation: deleteUser on failure)
+                US-)US: WELCOME notification (fire-and-forget)
+                US->>FI: create link
             end
-            US->>TS: createAccessToken(user, current roles + permissions)
-            US-->>C: 200 new accessToken + refreshToken R2
+        end
+        alt status DISABLED
+            US-->>GW: 403 ACCOUNT_DISABLED
+        else active
+            opt claimsStale is true
+                US->>FA: setCustomUserClaims(roles, permissions)
+            end
+            US->>FS: lastLoginAt = now
+            US->>FA: createCustomToken(uid)
+            US-->>GW: 200 {customToken, user, created}
+            GW->>FB: accounts:signInWithCustomToken {token: customToken}
+            FB-->>GW: idToken (with stored roles / permissions claims), refreshToken
+            GW-->>C: tokens + user
         end
     end
-
-    Note over C,A: Later the attacker replays the stolen R1
-    A->>US: POST /api/v1/auth/refresh {refreshToken R1}
-    US->>DB: R1 found, revoked, reason ROTATED
-    US->>DB: revoke family (R2 is now revoked too)
-    US-->>A: 401 INVALID_REFRESH_TOKEN
-    C->>US: POST /api/v1/auth/refresh {refreshToken R2}
-    US-->>C: 401 INVALID_REFRESH_TOKEN (user must sign in again)
 ```
 
 **Notes**
-- Only the SHA‑256 hash is stored, so a DB leak does not expose usable refresh tokens.
-- The conditional `UPDATE … WHERE revoked_at IS NULL` is the concurrency guard: exactly one request can rotate a token. Clients must serialise their own refresh calls (the MCP chat client uses a per‑user lock).
-- Roles, permissions and status are re‑read here, which is how `VENDOR` / `ADMIN` / custom‑role grants, custom‑role permission edits and disables reach tokens within ≤ 15 minutes (see flow 15).
-- `revoked_reason` stops false alarms: a token revoked by sign‑out or password change is rejected without a reuse WARN.
+- Firebase's own Google provider is not used: the Firebase uid stays our UUID and Google is only the proof of identity checked by the gateway.
+- The custom token has no developer claims; the ID token's `roles` / `permissions` come from the custom claims stored on the Firebase user. The custom token is never logged.
+- An unverified password account that holds the same email is taken over by the Google identity: the address is now proven, the unknown password is replaced and existing sessions are revoked.
+- Later refreshes go through flow 3 like any other session.
+
+---
+
+## 3. Refresh
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor C as Client
+    participant GW as api-gateway
+    participant FB as Firebase REST
+    participant US as user-service
+    participant FS as Firestore
+    participant FA as Firebase Auth (Admin SDK)
+
+    C->>GW: POST /api/auth/refresh {refreshToken} or /oauth2 token refresh
+    GW->>FB: token?key=WEB_API_KEY (grant_type refresh_token)
+    alt expired, revoked or unknown token, or user disabled in Firebase
+        FB-->>GW: 400 TOKEN_EXPIRED / INVALID_REFRESH_TOKEN / USER_DISABLED
+        GW-->>C: gateway error (user-service is not called)
+    else accepted
+        FB-->>GW: {user_id, id_token, refresh_token, expires_in}
+        GW->>US: POST /internal/auth/sessions {userId: user_id, signIn: false}
+        US->>FS: get users/{userId}
+        alt no document
+            US-->>GW: 404 USER_NOT_FOUND
+        else status DISABLED
+            US-->>GW: 403 ACCOUNT_DISABLED
+        else active
+            opt claimsStale is true
+                US->>FA: setCustomUserClaims(roles, permissions)
+                US->>FS: claimsStale = false
+            end
+            US-->>GW: 200 {user, claimsChanged}
+            opt claimsChanged is true
+                GW->>FB: refresh once more for an ID token with the new claims
+            end
+            GW-->>C: new tokens + user
+        end
+    end
+```
+
+**Notes**
+- `signIn: false` never writes `lastLoginAt`; a refresh only reads the user unless claims were stale.
+- A user disabled in user-service but not yet in Firebase is stopped here with `403 ACCOUNT_DISABLED`.
 
 ---
 
@@ -234,28 +268,35 @@ sequenceDiagram
     actor C as Client
     participant GW as api-gateway
     participant US as user-service
-    participant RT as RefreshTokenService
-    participant DB as user_db
+    participant FA as Firebase Auth (Admin SDK)
 
-    C->>GW: POST /api/v1/auth/signout (Bearer JWT) {refreshToken}
-    GW->>GW: validate JWT via JWKS
-    GW->>US: forward
-    US->>US: validate JWT again, userId = sub
-    US->>RT: findByRawToken(refreshToken)
-    RT->>DB: SELECT refresh_tokens WHERE token_hash = ?
-    alt not found or token.user_id differs from userId
-        US->>US: no-op (do not reveal anything)
-    else owned token
-        RT->>DB: UPDATE refresh_tokens SET revoked_at now, reason SIGNOUT WHERE family_id = ? AND revoked_at IS NULL
+    C->>GW: POST /api/auth/logout (Bearer ID token)
+    GW->>GW: validate the Firebase ID token and its session status, userId = sub
+    GW->>US: POST /internal/auth/users/{userId}/revocations (no token, network-protected)
+    US->>FA: revokeRefreshTokens(userId)
+    Note over FA: tokensValidAfterTimestamp = now
+    alt user not found in Firebase
+        FA-->>US: USER_NOT_FOUND
+        US->>US: treat as success
     end
-    US-->>C: 204 No Content
-    Note over C: Client discards the access token. It stays valid until exp (max 15 min).
+    US-->>GW: 204 No Content
+    GW->>GW: SessionGuard.forget(userId)
+    GW-->>C: 204 No Content
+
+    Note over C,FA: Next request with the same ID token
+    C->>GW: GET /api/users/me (same Bearer ID token, before exp)
+    GW->>US: GET /internal/auth/users/{userId}/session-status (no token, network-protected)
+    US->>FA: getUser(userId)
+    FA-->>US: tokensValidAfterTimestamp, disabled
+    US-->>GW: 200 {tokensValidAfter, disabled}
+    GW->>GW: auth_time (else iat) is before tokensValidAfter
+    GW-->>C: 401 TOKEN_REVOKED
 ```
 
 **Notes**
 - Always `204`; calling twice is harmless.
-- Only the presented session family is revoked. "Sign out everywhere" is achieved by changing the password.
-- A `jti` deny‑list for immediate access‑token revocation is future work (see the auth contract).
+- Revocation covers every refresh token of the user on every device, and every ID token signed in before the logout: the gateway checks `tokensValidAfter` on each request (cached 30 s per user, cleared by the logout). See [api-gateway flow 11.1](../03-api-gateway/04-sequence-flows.md#111-request-with-the-old-token-after-logout).
+- Unknown user on the status endpoint → `404 USER_NOT_FOUND` → the gateway answers `401 TOKEN_REVOKED`. Firebase unreachable → `503` → the gateway accepts the signed token (fail‑open).
 
 ---
 
@@ -270,7 +311,7 @@ sequenceDiagram
     participant DB as user_db
     participant RT as RefreshTokenService
 
-    C->>US: PUT /api/v1/users/me/password (Bearer JWT) {currentPassword, newPassword}
+    C->>US: PUT /api/users/me/password via gateway (X-User-Id) {currentPassword, newPassword}
     US->>DB: SELECT users WHERE id = sub
     US->>PW: matches(currentPassword, password_hash)
     alt current password wrong
@@ -308,7 +349,7 @@ sequenceDiagram
     participant US as user-service
     participant DB as user_db
 
-    C->>US: POST /api/v1/users/me/addresses (Bearer JWT) AddressRequest
+    C->>US: POST /api/users/me/addresses via gateway (X-User-Id) AddressRequest
     US->>US: Bean Validation + ValidPostalCode (6 digits for IN)
     alt invalid
         US-->>C: 400 VALIDATION_FAILED
@@ -330,7 +371,7 @@ sequenceDiagram
             US->>DB: INSERT addresses (is_default false)
         end
     end
-    US-->>C: 201 Created, Location /api/v1/users/me/addresses/{id}, AddressResponse
+    US-->>C: 201 Created, Location /api/users/me/addresses/{id}, AddressResponse
 ```
 
 **Notes**
@@ -349,7 +390,7 @@ sequenceDiagram
     participant US as user-service
     participant DB as user_db
 
-    C->>US: DELETE /api/v1/users/me/addresses/{addressId} (Bearer JWT)
+    C->>US: DELETE /api/users/me/addresses/{addressId} via gateway (X-User-Id)
     rect rgb(235, 245, 255)
         Note over US,DB: @Transactional
         US->>DB: SELECT id FROM users WHERE id = ? FOR UPDATE
@@ -385,16 +426,12 @@ sequenceDiagram
     participant US as user-service
     participant DB as user_db
 
-    AD->>GW: GET /api/v1/admin/users?search=rao&status=ACTIVE&sort=email,asc&page=0&size=20
-    GW->>GW: JWT valid, /api/v1/admin/** needs ROLE_ADMIN or at least one permission
-    alt plain customer or vendor (no permission)
+    AD->>GW: GET /api/users?search=rao&status=ACTIVE&sort=email,asc&page=0&size=20
+    GW->>GW: Firebase ID token valid, session ok, gateway rule users-read needs users:read
+    alt caller lacks users:read (plain customer, vendor, e.g. CATALOG_MANAGER)
         GW-->>AD: 403 FORBIDDEN
-    else ADMIN or custom role holder
-        GW->>US: forward
-        US->>US: path rule + PreAuthorize hasAuthority users:read
-        alt token lacks users:read (e.g. CATALOG_MANAGER)
-            US-->>AD: 403 FORBIDDEN
-        end
+    else ADMIN or custom role holding users:read
+        GW->>US: forward with X-User-Id, X-User-Roles, X-User-Permissions
         US->>US: validate params, whitelist sort column, escape LIKE input
         alt invalid sort, size over 100, unknown enum
             US-->>AD: 400 VALIDATION_FAILED
@@ -406,7 +443,7 @@ sequenceDiagram
             end
             US->>DB: SELECT user_id, role FROM user_roles WHERE user_id IN (page ids)
             US->>US: PermissionResolver (cache) adds effective permissions per user
-            US->>US: map to AdminUserSummaryResponse, build PageResponse
+            US->>US: map to ManagedUserSummaryResponse, build PageResponse
             US-->>AD: 200 PageResponse
         end
     end
@@ -416,7 +453,7 @@ sequenceDiagram
 - R2DBC has no `Page<T>`; the two queries run in parallel with `Mono.zip`.
 - Roles are fetched in **one** extra query for the whole page (no N+1).
 - Roles are fetched in one query; permissions come from the `PermissionResolver` cache, so a page costs at most one extra `role_permissions` query on a cold cache.
-- The same flow serves the MCP tool `admin_list_users` (mcp-server calls the gateway with the user's JWT). Anyone holding `users:read` (admin or e.g. `SUPPORT_AGENT`) may call it. A plain customer is refused by the gateway, by user-service path rules and by `@PreAuthorize`.
+- The same flow serves the MCP tool `admin_list_users` (mcp-server calls the gateway with the user's JWT). Anyone holding `users:read` (admin or e.g. `SUPPORT_AGENT`) may call it. A plain customer is refused by the gateway (gateway rule `users-read`); user-service has no second access check.
 
 ---
 
@@ -431,18 +468,19 @@ sequenceDiagram
     participant RT as RefreshTokenService
     actor U as Target user
 
-    AD->>US: PATCH /api/v1/admin/users/{userId}/status {status DISABLED, reason}
-    US->>US: PreAuthorize hasAuthority users:manage, validate body
+    AD->>US: PATCH /api/users/{userId}/status {status DISABLED, reason}
+    Note over AD,US: gateway rule users-status (users:manage) already passed
+    US->>US: validate body
     alt userId equals caller's own id
         US-->>AD: 409 CANNOT_MODIFY_SELF
     else other user
         US->>DB: SELECT users WHERE id = ? and its user_roles
         alt not found
             US-->>AD: 404 USER_NOT_FOUND
-        else target holds ADMIN and caller lacks ROLE_ADMIN
+        else target holds ADMIN and caller is not ADMIN (CurrentUser.isAdmin)
             US-->>AD: 403 FORBIDDEN
         else already DISABLED
-            US-->>AD: 200 AdminUserDetailResponse (no change)
+            US-->>AD: 200 ManagedUserDetailResponse (no change)
         else ACTIVE
             rect rgb(235, 245, 255)
                 Note over US,DB: @Transactional
@@ -458,23 +496,23 @@ sequenceDiagram
             end
             US->>US: log INFO audit (actorId, userId, ACTIVE to DISABLED, reason)
             US->>DB: load roles, permissions and address count
-            US-->>AD: 200 AdminUserDetailResponse (status DISABLED)
+            US-->>AD: 200 ManagedUserDetailResponse (status DISABLED)
         end
     end
 
     Note over U,US: Afterwards
-    U->>US: POST /api/v1/auth/refresh {old refresh token}
+    U->>US: POST /api/auth/refresh {old refresh token}
     US-->>U: 401 INVALID_REFRESH_TOKEN (token revoked)
-    U->>US: POST /api/v1/auth/signin
+    U->>US: POST /api/auth/signin
     US-->>U: 403 ACCOUNT_DISABLED
-    Note over U: Existing access token keeps working until exp (max 15 min)
+    Note over U: In this build the Firebase user is disabled and its refresh tokens revoked, so the gateway rejects the existing access token with 401 TOKEN_REVOKED once its cached session status expires (max 30 s)
 ```
 
 **Notes**
 - Re‑enabling (`status ACTIVE`) also clears `failed_login_attempts` and `locked_until`; it does not restore revoked tokens.
 - `reason` is not stored in the DB in this phase; it goes to the structured audit log.
 - Disabling a vendor's user account does not suspend their store; that is an admin action in vendor-service.
-- **Disabling is the immediate kill switch for roles and permissions.** Revoking a role or editing a custom role only reaches tokens at the next refresh; a disable stops every refresh at once, so the remaining exposure is the current access token (≤ 15 min).
+- **Disabling is the immediate kill switch for roles and permissions.** Revoking a role or editing a custom role only reaches tokens at the next refresh; a disable stops every refresh at once, and the gateway's session check rejects the current access token within `SESSION_CHECK_CACHE_TTL` (30 s).
 - A custom role with `users:manage` cannot touch users who hold `ADMIN` (403), and nobody can disable the last active admin (409 `LAST_ADMIN`, same locked count as flow 14).
 
 ---
@@ -490,13 +528,12 @@ sequenceDiagram
     participant DB as user_db
     participant PR as PermissionResolver
 
-    AD->>GW: POST /api/v1/admin/roles {name ORDER_MANAGER, description, permissions}
-    GW->>GW: JWT valid, ROLE_ADMIN or any permission
-    GW->>RS: forward (AdminRoleController)
-    RS->>RS: PreAuthorize hasRole ADMIN
+    AD->>GW: POST /api/roles {name ORDER_MANAGER, description, permissions}
+    GW->>GW: Firebase ID token valid, session ok, gateway rule roles needs roles:manage
     alt caller is not ADMIN (custom role holder)
-        RS-->>AD: 403 FORBIDDEN
+        GW-->>AD: 403 FORBIDDEN
     end
+    GW->>RS: forward (RoleController)
     RS->>RS: Bean Validation, name matches the R1 pattern
     alt invalid body
         RS-->>AD: 400 VALIDATION_FAILED
@@ -522,7 +559,7 @@ sequenceDiagram
             end
         end
         RS->>PR: invalidate(ORDER_MANAGER) after commit
-        RS-->>AD: 201 Created, Location /api/v1/admin/roles/{id}, RoleResponse type CUSTOM, userCount 0
+        RS-->>AD: 201 Created, Location /api/roles/{id}, RoleResponse type CUSTOM, userCount 0
     end
 ```
 
@@ -544,8 +581,9 @@ sequenceDiagram
     participant PR as PermissionResolver
     actor S as Holder (support agent)
 
-    AD->>RS: PUT /api/v1/admin/roles/{roleId} {description, permissions + vendors:read}
-    RS->>RS: hasRole ADMIN, validate body and permission set
+    AD->>RS: PUT /api/roles/{roleId} {description, permissions + vendors:read}
+    Note over AD,RS: gateway rule roles (roles:manage) already passed
+    RS->>RS: validate body and permission set
     alt invalid permission set
         RS-->>AD: 400 INVALID_PERMISSION
     else valid
@@ -570,8 +608,8 @@ sequenceDiagram
     end
 
     Note over S,RS: Holder keeps the old permissions until the next token issue
-    Note over S: GET /api/v1/admin/vendors with the old token gets 403 from vendor-service (no vendors:read yet)
-    S->>RS: POST /api/v1/auth/refresh (within 15 min)
+    Note over S: until the next refresh the old token lacks vendors:read, so the gateway does not put it in X-User-Permissions
+    S->>RS: POST /api/auth/refresh (within 15 min)
     RS->>PR: resolve(USER, SUPPORT_AGENT), cache miss, reload from DB
     RS-->>S: 200 new token, permissions include vendors:read
 ```
@@ -593,8 +631,8 @@ sequenceDiagram
     participant DB as user_db
     participant PR as PermissionResolver
 
-    AD->>RS: DELETE /api/v1/admin/roles/{roleId}
-    RS->>RS: hasRole ADMIN
+    AD->>RS: DELETE /api/roles/{roleId}
+    Note over AD,RS: gateway rule roles (roles:manage) already passed
     rect rgb(235, 245, 255)
         Note over RS,DB: @Transactional
         RS->>DB: SELECT roles WHERE id = ? FOR UPDATE
@@ -606,7 +644,7 @@ sequenceDiagram
             RS->>DB: SELECT COUNT(*) FROM user_roles WHERE role = ?
             alt count above 0 (in use)
                 RS-->>AD: 409 ROLE_IN_USE (detail has holder count)
-                Note right of AD: list holders with GET /admin/roles/{id}/users, revoke, retry
+                Note right of AD: list holders with GET /api/roles/{id}/users, revoke, retry
             else free
                 RS->>DB: SELECT permission FROM role_permissions WHERE role_id = ?
                 RS->>DB: DELETE FROM roles WHERE id = ? (role_permissions cascade)
@@ -639,8 +677,9 @@ sequenceDiagram
     participant DB as user_db
     participant PR as PermissionResolver
 
-    AD->>RA: PATCH /api/v1/admin/users/{userId}/roles {role SUPPORT_AGENT, action GRANT}
-    RA->>RA: hasRole ADMIN, validate, trim and upper-case role
+    AD->>RA: PATCH /api/users/{userId}/roles {role SUPPORT_AGENT, action GRANT}
+    Note over AD,RA: gateway rule users-roles (roles:manage) already passed
+    RA->>RA: validate, trim and upper-case role
     alt role is USER or VENDOR
         RA-->>AD: 400 ROLE_NOT_ASSIGNABLE
     else assignable name
@@ -664,7 +703,7 @@ sequenceDiagram
             end
             RA->>DB: load roles of the user
             RA->>PR: resolve(USER, SUPPORT_AGENT)
-            RA-->>AD: 200 AdminUserDetailResponse roles + permissions orders:read payments:read users:read
+            RA-->>AD: 200 ManagedUserDetailResponse roles + permissions orders:read payments:read users:read
         end
     end
 ```
@@ -685,8 +724,9 @@ sequenceDiagram
     participant RA as RoleAssignmentService
     participant DB as user_db
 
-    AD->>RA: PATCH /api/v1/admin/users/{userId}/roles {role ADMIN, action REVOKE}
-    RA->>RA: hasRole ADMIN, validate
+    AD->>RA: PATCH /api/users/{userId}/roles {role ADMIN, action REVOKE}
+    Note over AD,RA: gateway rule users-roles (roles:manage) already passed
+    RA->>RA: validate
     alt userId equals A's own id
         RA-->>AD: 409 CANNOT_MODIFY_SELF (R8)
     else other user
@@ -710,12 +750,12 @@ sequenceDiagram
                     RA->>RA: no-op
                 end
             end
-            RA-->>AD: 200 AdminUserDetailResponse (roles and permissions without ADMIN)
+            RA-->>AD: 200 ManagedUserDetailResponse (roles and permissions without ADMIN)
         end
     end
 ```
 
-**Why `LAST_ADMIN` is needed even though admins can't revoke themselves:** the acting admin's token can be up to 15 minutes stale. Example: B revokes A's `ADMIN`; A still holds an old token with `ROLE_ADMIN` and revokes B. Without the check, nobody is admin any more.
+**Why `LAST_ADMIN` is needed even though admins can't revoke themselves:** the acting admin's token can be up to 15 minutes stale. Example: B revokes A's `ADMIN`; A still holds an old token whose `roles` claim says `ADMIN`, so the gateway still grants `roles:manage` (gateway rule `users-roles`) and A revokes B. Without the check, nobody is admin any more.
 
 ```mermaid
 sequenceDiagram
@@ -729,7 +769,7 @@ sequenceDiagram
     RA->>DB: locked count = 2 active admins
     RA->>DB: DELETE user_roles (A, ADMIN), commit
     RA-->>B: 200
-    A->>RA: REVOKE ADMIN from B (stale JWT passes hasRole ADMIN)
+    A->>RA: REVOKE ADMIN from B (stale JWT passes gateway rule users-roles)
     RA->>DB: locked count = 1 active admin (B)
     RA-->>A: 409 LAST_ADMIN
 ```
@@ -797,36 +837,33 @@ sequenceDiagram
     participant OS as order-service
 
     Note over S,US: Admin granted SUPPORT_AGENT after Meera's last sign-in (flow 13)
-    S->>GW: POST /api/v1/auth/refresh {refreshToken}
+    S->>GW: POST /api/auth/refresh {refreshToken}
     GW->>US: forward (public route)
     US->>US: rotate refresh token, load roles USER SUPPORT_AGENT, resolve permissions
     US-->>S: 200 JWT roles USER SUPPORT_AGENT, permissions orders:read payments:read users:read
 
-    S->>GW: GET /api/v1/admin/users?search=rao (JWT)
-    GW->>GW: /api/v1/admin/** needs ROLE_ADMIN or at least one permission, ok
-    GW->>US: forward
-    US->>US: PreAuthorize hasAuthority users:read, ok
+    S->>GW: GET /api/users?search=rao (JWT)
+    GW->>GW: gateway rule users-read needs users:read, ok
+    GW->>US: forward with X-User-Id, X-User-Roles, X-User-Permissions
     US-->>S: 200 PageResponse of users
 
-    S->>GW: GET /api/v1/admin/orders/{orderId} (JWT)
+    S->>GW: GET /api/orders/{orderId} (JWT)
+    GW->>GW: gateway rule orders-read needs orders:read, ok
     GW->>OS: forward
-    OS->>OS: PreAuthorize hasAuthority orders:read, ok
     OS-->>S: 200 order
 
-    S->>GW: PATCH /api/v1/admin/users/{userId}/status {status DISABLED}
-    GW->>US: forward (edge filter passes, she holds a permission)
-    US->>US: PreAuthorize hasAuthority users:manage, missing
-    US-->>S: 403 FORBIDDEN
+    S->>GW: PATCH /api/users/{userId}/status {status DISABLED}
+    GW->>GW: gateway rule users-status needs users:manage, missing
+    GW-->>S: 403 FORBIDDEN
 
-    S->>GW: POST /api/v1/admin/roles {name SUPER_SUPPORT, ...}
-    GW->>US: forward
-    US->>US: PreAuthorize hasRole ADMIN, missing (non-delegable)
-    US-->>S: 403 FORBIDDEN
+    S->>GW: POST /api/roles {name SUPER_SUPPORT, ...}
+    GW->>GW: gateway rule roles needs roles:manage, missing (ADMIN only, non-delegable)
+    GW-->>S: 403 FORBIDDEN
 ```
 
 **Notes**
-- The gateway filter only rejects users with **no** permission at all; the fine‑grained decision is always the service's `@PreAuthorize`.
-- Meera can never escalate: role management and role assignment require the system `ADMIN` role, which no custom role can contain.
+- Every access decision is made by the gateway rule table (gateway rules `users-read`, `orders-read`, `users-status`, `roles`). Services carry no `@PreAuthorize` and validate no token; they read the caller from the gateway's `X-User-*` headers (`GatewayUserFilter`). user-service reads `X-User-Permissions` only together with `X-User-Id`.
+- Meera can never escalate: role management and role assignment require `roles:manage`, which the gateway grants only to `ADMIN` and which it filters out of custom‑role claims (only the 11 delegable permissions pass).
 - The same checks apply through chat: mcp-chat-client only offers `admin_*` tools whose permission is in her token, and mcp-server's `ToolGuard` re‑checks before calling the gateway with her JWT.
 
 ---
@@ -843,27 +880,24 @@ sequenceDiagram
     participant DB as user_db
     actor V as Vendor user
 
-    AD->>GW: POST /api/v1/admin/vendors/{vendorId}/approve
+    AD->>GW: POST /api/vendors/{vendorId}/approve
+    GW->>GW: gateway rule vendors-manage needs vendors:manage
     GW->>VS: forward
     VS->>VS: vendor PENDING to APPROVED (own transaction)
-    VS->>US: POST /internal/v1/users/{userId}/roles {role VENDOR, action GRANT}
-    Note right of VS: headers X-Internal-Token, X-Correlation-Id, X-User-Id adminId
-    US->>US: InternalTokenFilter, constant-time compare
-    alt bad or missing token
-        US-->>VS: 401 INVALID_INTERNAL_TOKEN
-    else token ok
-        alt role is not VENDOR
-            US-->>VS: 400 ROLE_NOT_ASSIGNABLE
-        else user missing
-            US-->>VS: 404 USER_NOT_FOUND
-        else ok
-            US->>DB: INSERT IGNORE user_roles (userId, VENDOR, now, granted_by adminId)
-            opt 1 row inserted
-                US->>DB: INSERT role_audit_events ROLE_GRANTED {source INTERNAL_API}
-            end
-            US->>DB: SELECT roles
-            US-->>VS: 200 UserSummaryDto (roles USER, VENDOR)
+    VS->>US: POST /internal/users/{userId}/roles {role VENDOR, action GRANT}
+    Note right of VS: headers X-Correlation-Id, X-User-Id adminId (no token)
+    US->>US: GatewayUserFilter, CurrentUser = adminId
+    alt role is not VENDOR
+        US-->>VS: 400 ROLE_NOT_ASSIGNABLE
+    else user missing
+        US-->>VS: 404 USER_NOT_FOUND
+    else ok
+        US->>DB: INSERT IGNORE user_roles (userId, VENDOR, now, granted_by adminId)
+        opt 1 row inserted
+            US->>DB: INSERT role_audit_events ROLE_GRANTED {source INTERNAL_API}
         end
+        US->>DB: SELECT roles
+        US-->>VS: 200 UserSummaryDto (roles USER, VENDOR)
     end
     alt user-service timeout or 5xx
         VS->>VS: retry up to 2 (safe, idempotent by userId and role)
@@ -871,89 +905,61 @@ sequenceDiagram
     VS-->>AD: 200 vendor APPROVED
 
     Note over V,US: Vendor's next refresh picks up the role
-    V->>US: POST /api/v1/auth/refresh
+    V->>US: POST /api/auth/refresh
     US-->>V: 200 access token with roles USER, VENDOR
 ```
 
 **Notes**
+- No internal token: the call reaches user-service only because both run on the same machine (`127.0.0.1`) or the same private network. vendor-service forwards `X-User-Id` (the approving admin) because its own request came from a gateway user.
 - The call is idempotent by natural key, so vendor-service may retry it (an exception to "never retry writes" that the resilience rules allow for natural‑key idempotent calls).
-- The internal API refuses everything but `VENDOR` (`USER`, `ADMIN`, custom roles); elevation is only possible through the admin API with an admin JWT.
-- The grant and its audit row share one transaction (R12). `VENDOR` carries no catalog permissions; vendor endpoints check `hasRole('VENDOR')`.
+- The internal API refuses everything but `VENDOR` (`USER`, `ADMIN`, custom roles); elevation is only possible through `PATCH /api/users/{userId}/roles` (gateway rule `users-roles`).
+- The grant and its audit row share one transaction (R12). `VENDOR` carries no catalog permissions; the gateway grants it `store:manage` from its yml (role `VENDOR` in `shopmcp.gateway.access.roles`).
 - The MCP chat client refreshes automatically when a vendor tool returns `FORBIDDEN` right after approval.
 
 ---
 
-## 18. JWKS fetch and key rotation
+## 18. Caller identity from gateway headers
 
-### 18.1 Startup, signing and validation
+user-service validates no token and publishes no keys (the old JWKS endpoint and key rotation are gone). Firebase Auth signs the ID tokens; the api-gateway is the only place that validates them.
 
 ```mermaid
 sequenceDiagram
     autonumber
-    participant US as user-service
-    participant KS as SigningKeyStore
-    participant GW as api-gateway
-    participant OS as Other service
     actor C as Client
+    participant GW as api-gateway
+    participant F as GatewayUserFilter
+    participant US as user-service controller
+    participant NS as notification-service
 
-    US->>KS: startup, load PEM files (JWT_PRIVATE_KEY_PATH, JWT_PUBLIC_KEY_PATH)
-    KS->>KS: build RSAKey kid shopmcp-2026-10, check public matches private
-    alt files missing or mismatch
-        KS-->>US: SigningKeyLoadException, application fails to start
-    else ok
-        KS->>KS: published JWKSet = active public key + optional previous public key
+    C->>GW: GET /api/users/me (Bearer Firebase ID token, maybe forged X-User-* headers)
+    GW->>GW: validate the ID token (signature, expiry), session check (logout / disable), rule table
+    alt missing, invalid or expired token
+        GW-->>C: 401 UNAUTHORIZED / TOKEN_EXPIRED / TOKEN_REVOKED
+    else rule not met
+        GW-->>C: 403 FORBIDDEN
     end
-
-    C->>US: signin
-    US-->>C: JWT header kid shopmcp-2026-10
-
-    C->>GW: GET /api/v1/orders (Bearer JWT)
-    GW->>GW: kid not in JWKS cache (first call)
-    GW->>US: GET /.well-known/jwks.json
-    US-->>GW: 200 {keys [kid shopmcp-2026-10]} Cache-Control max-age=300
-    GW->>GW: verify signature, iss, aud, exp
-    GW->>OS: forward JWT unchanged
-    OS->>OS: kid not cached
-    OS->>US: GET /.well-known/jwks.json (direct URL, AUTH_JWKS_URI)
-    US-->>OS: 200 JWKS
-    OS->>OS: verify again (zero trust), cache keys
-```
-
-### 18.2 Key rotation (multi‑instance safe, three phases)
-
-```mermaid
-sequenceDiagram
-    autonumber
-    actor Ops as Operator
-    participant US as user-service instances
-    participant GW as api-gateway and services
-
-    Note over Ops,GW: Phase 1, publish the new key without using it
-    Ops->>Ops: openssl genpkey, new pair kid shopmcp-2027-01
-    Ops->>US: rolling redeploy, JWT_KEY_ID old, JWT_PREVIOUS_* set to NEW public key
-    US-->>GW: JWKS now lists shopmcp-2026-10 and shopmcp-2027-01
-    Ops->>Ops: wait at least the JWKS cache max-age (5 min)
-
-    Note over Ops,GW: Phase 2, sign with the new key
-    Ops->>US: rolling redeploy, JWT_KEY_ID shopmcp-2027-01 with new private and public key, JWT_PREVIOUS_* set to OLD public key
-    US-->>GW: new tokens carry kid shopmcp-2027-01
-    GW->>GW: old tokens still verify with shopmcp-2026-10 from JWKS
-    opt a service sees an unknown kid
-        GW->>US: re-fetch JWKS immediately
+    GW->>GW: strip every client-sent X-User-* header
+    GW->>F: forward with X-User-Id (sub), X-User-Email, X-User-Name (URL-encoded), X-User-Roles, X-User-Permissions, X-Correlation-Id
+    alt X-User-Id present
+        F->>F: CurrentUser(userId, email, name, roles, permissions), authorities ROLE_<role>
+    else no X-User-Id
+        F->>F: anonymous, X-User-Permissions ignored
     end
-    Ops->>Ops: wait 15 min (access token TTL) plus 5 min cache
-
-    Note over Ops,GW: Phase 3, retire the old key
-    Ops->>US: rolling redeploy without JWT_PREVIOUS_*
-    US-->>GW: JWKS lists only shopmcp-2027-01
+    F->>US: continue (SecurityConfig permits every exchange)
+    alt endpoint needs a user and there is none
+        US-->>C: 401 UNAUTHORIZED (ProblemDetail)
+    else user present
+        US->>US: business rules only (own data by userId, ADMIN-target and last-admin guards)
+        opt outgoing call, e.g. WELCOME notification
+            US->>NS: X-Correlation-Id + X-User-Id (only for a gateway user), no token
+        end
+        US-->>C: 200
+    end
 ```
 
 **Notes**
-- The `JWT_PREVIOUS_*` slot means "extra public key to publish". In phase 1 it holds the **next** key, in phase 2 the **old** key. A single‑instance local setup can skip phase 1.
-- Refresh tokens are opaque DB values, so key rotation **does not** sign anyone out.
-- Spring's reactive JWK source re‑fetches the JWKS when a token has an unknown `kid`, so services pick up new keys without a restart.
-- user-service validates its own incoming JWTs with a decoder built from the same in‑memory key set, so it never calls its own JWKS endpoint.
-- If a private key leaks: skip the waiting periods, deploy a new key immediately, and remove the leaked key from JWKS at once. Every token signed with it becomes invalid; users refresh normally (refresh tokens are unaffected).
+- `/internal/**` carries no token either. It is protected by the network: user-service binds `server.address: 127.0.0.1`, so only the same machine (the gateway and the other services) can reach it. In a container / Kubernetes deployment it runs with `SERVER_ADDRESS=0.0.0.0` inside the private network and only the gateway is exposed.
+- Never expose user-service's port directly: anyone who can reach it can set `X-User-*` headers.
 
 ---
 
@@ -963,59 +969,48 @@ sequenceDiagram
 sequenceDiagram
     autonumber
     participant APP as Spring Boot startup
-    participant RUN as AdminBootstrapRunner
-    participant BS as AdminBootstrapService
-    participant PW as PasswordService
-    participant DB as user_db
+    participant RUN as BootstrapRunner
+    participant BS as BootstrapService
+    participant FA as Firebase Auth (Admin SDK)
+    participant FS as Firestore
 
-    APP->>APP: Flyway migrate V1 (JDBC), seeds system roles USER VENDOR ADMIN
-    APP->>RUN: run(args) on main thread
-    RUN->>BS: bootstrap().block(30s)
-    alt ADMIN_EMAIL or ADMIN_PASSWORD empty
-        BS-->>RUN: SKIPPED_NOT_CONFIGURED
-    else configured
-        BS->>DB: SELECT EXISTS active user with role ADMIN
+    APP->>RUN: run(args)
+    RUN->>BS: run().subscribe()
+    BS->>FS: seed system roles USER, VENDOR, ADMIN if missing
+    alt SHOPMCP_BOOTSTRAP_ADMIN_EMAIL or SHOPMCP_BOOTSTRAP_ADMIN_PASSWORD not set
+        BS-->>RUN: done, no admin step
+    else both set
+        BS->>FS: is there an active ADMIN?
         alt an active admin exists
-            BS-->>RUN: SKIPPED_ADMIN_EXISTS
+            BS->>FA: findByEmail(bootstrap email)
+            opt the account holds ADMIN but its email is unverified
+                BS->>FA: markEmailVerified(uid)
+            end
+            BS-->>RUN: done (skipped)
         else no active admin
-            BS->>PW: validatePolicy(ADMIN_PASSWORD, ADMIN_EMAIL)
+            BS->>BS: PasswordPolicy.check(password, email)
             alt weak password
-                BS-->>RUN: SKIPPED_WEAK_PASSWORD (log ERROR)
+                BS-->>RUN: error, logged at ERROR, service keeps running
             else ok
-                BS->>DB: SELECT users WHERE email = lowercase ADMIN_EMAIL
-                alt user exists
-                    BS->>DB: INSERT IGNORE user_roles (ADMIN, granted_by SYSTEM) + role_audit_events ROLE_GRANTED {source BOOTSTRAP}
-                    opt user is DISABLED
-                        BS->>DB: UPDATE users SET status ACTIVE (log WARN)
-                    end
-                    BS-->>RUN: PROMOTED (password unchanged)
+                BS->>FA: findByEmail(email)
+                alt Firebase user exists
+                    BS->>FA: markEmailVerified(uid) if needed (password unchanged)
                 else new
-                    BS->>PW: hash(ADMIN_PASSWORD)
-                    rect rgb(235, 245, 255)
-                        Note over BS,DB: @Transactional
-                        BS->>DB: INSERT users (Platform Admin, ACTIVE)
-                        BS->>DB: INSERT user_roles USER and ADMIN (granted_by SYSTEM)
-                        BS->>DB: INSERT role_audit_events ROLE_GRANTED ADMIN {source BOOTSTRAP}
-                    end
-                    alt duplicate email (another instance won)
-                        BS-->>RUN: SKIPPED_ADMIN_EXISTS
-                    else inserted
-                        BS-->>RUN: CREATED
-                    end
+                    BS->>FA: createUser(new UUID, email, password, Admin, emailVerified true)
                 end
+                BS->>FS: transaction: add ADMIN to the user (or create users/{uid} with USER, ADMIN) + role audit ROLE_GRANTED {source BOOTSTRAP}
+                BS->>FA: ClaimsSynchronizer.sync(uid)
+                BS-->>RUN: done, log "Bootstrap admin ready"
             end
         end
     end
-    RUN->>RUN: log INFO result (email masked, never the password)
-    RUN-->>APP: done, readiness UP
 ```
 
 **Notes**
-- Blocking is acceptable here: an `ApplicationRunner` runs on the main thread before the app reports ready, never on a Netty event‑loop thread.
-- A weak or missing bootstrap password does **not** stop the service; it logs and continues, so local dev without env vars still starts.
-- Running several instances at once is safe: the unique email index lets exactly one insert win.
-- Once one active admin exists, the env vars are ignored on every later start. Rotate them out of the environment after first boot.
-- The `ADMIN` row in `roles` comes from V1, so the bootstrap insert always satisfies `fk_user_roles_role`. Audit `actor_id` is `SYSTEM`.
+- The bootstrap email and password are **not** in `application.yml`. They are read from `shopmcp.bootstrap.admin.email` / `.password`, set only through `SHOPMCP_BOOTSTRAP_ADMIN_EMAIL` and `SHOPMCP_BOOTSTRAP_ADMIN_PASSWORD` (README §5.2). Unset → no admin is created.
+- The runner subscribes and returns; errors are logged and never stop the service.
+- Once one active admin exists, the values are ignored on every later start. Remove them from the environment after the first boot.
+- Audit `actor_id` is `SYSTEM`. The password and email are never logged.
 
 ---
 
@@ -1048,7 +1043,7 @@ stateDiagram-v2
 
 ```mermaid
 stateDiagram-v2
-    [*] --> Unassigned : POST /admin/roles (ROLE_CREATED)
+    [*] --> Unassigned : POST /api/roles (ROLE_CREATED)
     Unassigned --> Unassigned : PUT permissions (ROLE_UPDATED)
     Unassigned --> Assigned : first GRANT (ROLE_GRANTED)
     Assigned --> Assigned : PUT permissions, more GRANT or REVOKE

@@ -29,9 +29,21 @@ erDiagram
         VARCHAR(500) error "nullable"
         DATETIME(6) created_at
     }
+
+    push_devices {
+        string id PK "SHA-256 hex of token (Firestore document id)"
+        string userId "owner, user-service users.id, no FK"
+        string token "FCM registration token"
+        string platform "PushPlatform"
+        timestamp createdAt
+        timestamp lastSeenAt
+        timestamp updatedAt
+    }
 ```
 
 > The two tables are independent: an email is not tied to an in‑app row (a request may use only one channel). `user_id` references a **user-service** user and `reference_id` points to a resource in another service (order, product, vendor). Neither has a foreign key, as cross‑database references are never constrained.
+>
+> `push_devices` is a Firestore collection (see §7). It is also independent: a push is sent to the devices of a recipient, but no link to a notification is stored.
 
 ## 2. Table `notifications`
 
@@ -148,6 +160,7 @@ public class EmailLog implements Persistable<String> {
 | `NotificationChannel` | `IN_APP`, `EMAIL` | Shared | request only |
 | `RecipientType` | `USER`, `VENDOR`, `ADMINS` | Shared | request only |
 | `EmailStatus` | `SENT_MOCK`, `FAILED` (`SENT` will be added with SMTP) | Local to this service | `email_logs.status` |
+| `PushPlatform` | `ANDROID`, `IOS`, `WEB` | Local to this service | `push_devices.platform` |
 
 Default titles/messages per `NotificationType` are listed in [README §9](README.md#9-templates-per-notificationtype).
 
@@ -220,3 +233,72 @@ VALUES ('6f1e2d3c-4b5a-4968-8776-5a4b3c2d1e0f', '3f2b8c1e-5d4a-4e7b-9a10-6c2d8e4
         'ORDER', '0b7e5c3a-9d1f-4e2b-8a6c-4f3e2d1c0b9a', FALSE, NULL, '2026-10-14 10:16:03.120000')
 ON DUPLICATE KEY UPDATE id = id;
 ```
+
+## 7. Collection `push_devices` (Firestore)
+
+One document per registered FCM token. Written by `PushDeviceRepository` from the device endpoints, read by `PushDispatcher` for every push. A token belongs to exactly one user at a time.
+
+| Field | Type | Null | Description |
+|---|---|---|---|
+| document id (`id`) | string | no | SHA‑256 hex of the token: 64 lowercase hex characters. The same token always gives the same id, so registering it again updates the same document. Also stored as the `id` field |
+| `userId` | string | no | Owner: the user who registered the token last |
+| `token` | string | no | FCM registration token, up to 4096 characters, only `A‑Z a‑z 0‑9 . _ : -`. Never returned by the API and never logged |
+| `platform` | string | no | `PushPlatform`: `ANDROID`, `IOS` or `WEB`, as sent by the app on its last registration |
+| `createdAt` | timestamp | no | First registration by this owner. Reset when the token moves to another user |
+| `lastSeenAt` | timestamp | no | Last registration of this token. Used for the list order, the per‑user limit and the stale‑device purge |
+| `updatedAt` | timestamp | no | Time of the last write. Always equal to `lastSeenAt` |
+
+**Indexes** (`src/main/resources/firestore.indexes.json`)
+
+| Fields | Purpose |
+|---|---|
+| `userId` ASC, `lastSeenAt` DESC (composite) | A user's devices, most recently seen first: device list, devices to push to, trim to 10 |
+| `lastSeenAt` (automatic single‑field index) | Stale‑device purge (`lastSeenAt < cutoff`) |
+
+**Lifecycle**
+
+| Event | Effect on the document |
+|---|---|
+| `POST /api/notifications/devices`, new token | Created (`createdAt = lastSeenAt = now`) |
+| Same token, same user | `lastSeenAt` and `platform` updated |
+| Same token, another user | Overwritten for the new owner (`userId`, new `createdAt`) |
+| Registration leaves more than 10 devices for the user | Oldest `lastSeenAt` beyond the 10th deleted |
+| `DELETE /api/notifications/devices/{deviceId}` | Deleted, after an owner check in a transaction |
+| FCM answers `UNREGISTERED`, `INVALID_ARGUMENT` or `SENDER_ID_MISMATCH` | Deleted by `PushDispatcher` |
+| `lastSeenAt` older than 60 days | Deleted by `NotificationRetentionJob` |
+
+**Entity**
+
+```java
+public record PushDevice(String id, String userId, String token, PushPlatform platform,
+                         Instant createdAt, Instant lastSeenAt) {
+
+    public static PushDevice create(String userId, String token, PushPlatform platform, Instant now) {
+        return new PushDevice(idFor(token), userId, token, platform, now, now);
+    }
+
+    public static String idFor(String token) {
+        return Hashes.sha256Hex(token);
+    }
+
+    public PushDevice seen(PushPlatform currentPlatform, Instant now) {
+        return new PushDevice(id, userId, token, currentPlatform, createdAt, now);
+    }
+
+    public boolean belongsTo(String candidateUserId) {
+        return userId.equals(candidateUserId);
+    }
+}
+```
+
+**Sample document** (`push_devices/<64 hex characters>`)
+
+| Field | Value |
+|---|---|
+| `id` | `9f2c…e41a` (64 hex characters) |
+| `userId` | `3f2b8c1e-…1a22` |
+| `token` | `<FCM registration token>` |
+| `platform` | `ANDROID` |
+| `createdAt` | `2026-10-14T09:02:11.400Z` |
+| `lastSeenAt` | `2026-10-14T10:15:58.020Z` |
+| `updatedAt` | `2026-10-14T10:15:58.020Z` |

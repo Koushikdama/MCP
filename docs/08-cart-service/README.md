@@ -16,7 +16,7 @@ Cart-service keeps **one shopping cart per user**, holding only `productId + qua
 **Not responsible for**
 | Concern | Owner |
 |---|---|
-| Product data, prices, purchasability | product-service (`POST /internal/v1/products/batch`) |
+| Product data, prices, purchasability | product-service (`POST /internal/products/batch`) |
 | Stock levels and **holding stock** | inventory-service. The cart **never reserves**; stock is reserved only at checkout |
 | Order totals, checkout, payment | order-service |
 | Taxes, coupons, shipping fees | Non‑goals (prices are tax‑inclusive INR) |
@@ -34,9 +34,9 @@ Cart-service keeps **one shopping cart per user**, holding only `productId + qua
 | Port | `8085` |
 | Database | `cart_db` (MySQL 8.4, user `cart_svc`) |
 | Base package | `com.shopmcp.cart` |
-| Eureka name | `cart-service` |
-| Gateway prefixes | `/api/v1/cart/**` |
-| Internal prefix | `/internal/v1/carts/**` (not routed by the gateway) |
+| Application name | `cart-service` (callers use `shopmcp.services.cart-service`, locally `http://localhost:8085`) |
+| Gateway prefixes | `/api/cart/**` |
+| Internal prefix | `/internal/carts/**` (not routed by the gateway) |
 | Scheduled jobs | none |
 
 ## 4. Dependencies
@@ -45,8 +45,8 @@ Cart-service keeps **one shopping cart per user**, holding only `productId + qua
 
 | Service | Endpoint | Used by | Failure behaviour |
 |---|---|---|---|
-| product-service | `POST /internal/v1/products/batch` | GET cart, add item, increase quantity | **Required.** Down / circuit open → `503 DOWNSTREAM_UNAVAILABLE`; timeout → `504 DOWNSTREAM_TIMEOUT` (the cart cannot be priced) |
-| inventory-service | `POST /internal/v1/inventory/availability` | GET cart, add item, increase quantity | **Optional (degraded).** GET: `availableQuantity: null`, `inStock: null`, no stock issues. Add/update: the stock check is skipped (checkout re‑checks) and a `WARN` is logged |
+| product-service | `POST /internal/products/batch` | GET cart, add item, increase quantity | **Required.** Down / circuit open → `503 DOWNSTREAM_UNAVAILABLE`; timeout → `504 DOWNSTREAM_TIMEOUT` (the cart cannot be priced) |
+| inventory-service | `POST /internal/inventory/availability` | GET cart, add item, increase quantity | **Optional (degraded).** GET: `availableQuantity: null`, `inStock: null`, no stock issues. Add/update: the stock check is skipped (checkout re‑checks) and a `WARN` is logged |
 
 Both calls are idempotent reads: timeout 2 s, max 2 retries with backoff from 200 ms on transient errors, one circuit breaker per downstream (`product`, `inventory`).
 
@@ -54,81 +54,61 @@ Both calls are idempotent reads: timeout 2 s, max 2 retries with backoff from 20
 
 | Caller | Endpoint | When |
 |---|---|---|
-| order-service | `GET /internal/v1/carts/{userId}` | Checkout: read raw lines |
-| order-service | `DELETE /internal/v1/carts/{userId}` | After the reservation succeeded |
-| api-gateway | `/api/v1/cart/**` | Customers (REST, and mcp-server cart tools with the user's JWT) |
+| order-service | `GET /internal/carts/{userId}` | Checkout: read raw lines |
+| order-service | `DELETE /internal/carts/{userId}` | After the reservation succeeded |
+| api-gateway | `/api/cart/**` | Customers (REST, and mcp-server cart tools through the gateway). The gateway validates the token and forwards the caller as `X-User-*` headers |
 
 ## 5. Configuration
 
+`application.yml` holds literal values only (no `${VAR:default}` placeholders). Any key can be overridden with Spring's relaxed binding of its property path (upper case, `.` → `_`, `-` dropped), e.g. `SERVER_ADDRESS`, `SHOPMCP_FIREBASE_EMULATORHOST`, `SHOPMCP_CART_MAXLINES`. There are no security properties: the service validates no token (the gateway does, see §7 rule 15).
+
 ```yaml
 server:
-  port: ${SERVER_PORT:8085}
+  port: 8085
+  address: 127.0.0.1
 
 spring:
   application:
     name: cart-service
-  r2dbc:
-    url: r2dbc:mysql://${DB_HOST:localhost}:3306/cart_db?serverZoneId=UTC
-    username: ${DB_USER:cart_svc}
-    password: ${DB_PASSWORD:cart_pwd}
-    pool:
-      initial-size: 5
-      max-size: 20
-      max-idle-time: 30m
-      validation-query: SELECT 1
-  flyway:
-    url: jdbc:mysql://${DB_HOST:localhost}:3306/cart_db
-    user: ${DB_USER:cart_svc}
-    password: ${DB_PASSWORD:cart_pwd}
-    locations: classpath:db/migration
   jackson:
     default-property-inclusion: non_null
-  security:
-    oauth2:
-      resourceserver:
-        jwt:
-          jwk-set-uri: ${AUTH_JWKS_URI:http://localhost:8081/.well-known/jwks.json}
-
-eureka:
-  client:
-    service-url:
-      defaultZone: ${EUREKA_URL:http://localhost:8761/eureka}
 
 shopmcp:
-  security:
-    issuer: shopmcp-auth
-    audience: shopmcp-api
-    internal-token: ${INTERNAL_TOKEN:change-me-local-only}
+  firebase:
+    project-id: <cart-service Firebase project id>
+    credentials-path: secrets/cart-service.json
+  services:
+    product-service: http://localhost:8083
+    inventory-service: http://localhost:8084
   cart:
-    max-lines: ${CART_MAX_LINES:50}
-    max-quantity-per-line: ${CART_MAX_QTY:10}
-    currency: INR
+    max-lines: 50
+    max-quantity-per-line: 10
     downstream-timeout: 2s
-
-resilience4j:
-  circuitbreaker:
-    instances:
-      product:   { sliding-window-size: 20, failure-rate-threshold: 50, wait-duration-in-open-state: 30s }
-      inventory: { sliding-window-size: 20, failure-rate-threshold: 50, wait-duration-in-open-state: 30s }
 
 management:
   endpoints.web.exposure.include: health,info,prometheus
   endpoint.health.probes.enabled: true
+
+springdoc:
+  paths-to-exclude: /internal/**
+  swagger-ui.path: /swagger-ui.html
 ```
 
-| Env variable | Default | Description |
+| Property (env override) | Default | Description |
 |---|---|---|
-| `SERVER_PORT` | `8085` | HTTP port |
-| `DB_HOST` | `localhost` | MySQL host |
-| `DB_USER` | `cart_svc` | DB user (granted on `cart_db` only) |
-| `DB_PASSWORD` | `cart_pwd` | DB password (local only) |
-| `EUREKA_URL` | `http://localhost:8761/eureka` | Eureka server |
-| `AUTH_JWKS_URI` | `http://localhost:8081/.well-known/jwks.json` | JWKS for JWT validation |
-| `INTERNAL_TOKEN` | `change-me-local-only` | Shared secret for `/internal/**` |
-| `CART_MAX_LINES` | `50` | Max distinct products per cart (≤ 100, the product batch limit) |
-| `CART_MAX_QTY` | `10` | Max quantity per line |
+| `server.port` (`SERVER_PORT`) | `8085` | HTTP port |
+| `server.address` (`SERVER_ADDRESS`) | `127.0.0.1` | Bind address. Only the same machine (gateway, other services) can reach the service, which is what protects `/internal/**`. In a container / Kubernetes deployment set `0.0.0.0` inside the private network and expose only the gateway |
+| `shopmcp.firebase.project-id` (`SHOPMCP_FIREBASE_PROJECTID`) | the service's own project | Firebase / Firestore project of cart-service |
+| `shopmcp.firebase.credentials-path` (`SHOPMCP_FIREBASE_CREDENTIALSPATH`) | `secrets/cart-service.json` | Service-account JSON (kept out of git). Not read when an emulator is used |
+| `shopmcp.firebase.emulator-host` (`SHOPMCP_FIREBASE_EMULATORHOST`) | unset | `host:port` of a Firestore emulator. Not in `application.yml`; unset = real Firestore |
+| `shopmcp.firebase.database-id` (`SHOPMCP_FIREBASE_DATABASEID`) | `(default)` | Firestore database id |
+| `shopmcp.services.product-service` (`SHOPMCP_SERVICES_PRODUCTSERVICE`) | `http://localhost:8083` | Base URL of product-service |
+| `shopmcp.services.inventory-service` (`SHOPMCP_SERVICES_INVENTORYSERVICE`) | `http://localhost:8084` | Base URL of inventory-service |
+| `shopmcp.cart.max-lines` (`SHOPMCP_CART_MAXLINES`) | `50` | Max distinct products per cart (≤ 100, the product batch limit) |
+| `shopmcp.cart.max-quantity-per-line` (`SHOPMCP_CART_MAXQUANTITYPERLINE`) | `10` | Max quantity per line |
+| `shopmcp.cart.downstream-timeout` (`SHOPMCP_CART_DOWNSTREAMTIMEOUT`) | `2s` | Timeout of the product / inventory calls |
 
-Bound to `CartProperties` (`@ConfigurationProperties("shopmcp.cart")`).
+Bound to `CartProperties` (`@ConfigurationProperties("shopmcp.cart")`), `FirebaseProperties` (`shopmcp.firebase`) and `ServiceUrls` (`shopmcp.services`).
 
 ## 6. Package structure
 
@@ -136,8 +116,8 @@ Bound to `CartProperties` (`@ConfigurationProperties("shopmcp.cart")`).
 cart-service/src/main/java/com/shopmcp/cart/
 ├── CartServiceApplication.java
 ├── controller/
-│   ├── CartController.java              # /api/v1/cart/**
-│   └── InternalCartController.java      # /internal/v1/carts/{userId}
+│   ├── CartController.java              # /api/cart/**
+│   └── InternalCartController.java      # /internal/carts/{userId}
 ├── service/
 │   ├── CartService.java                 # add, update, remove, clear, raw read (transactions)
 │   └── CartViewService.java             # loads lines + product/inventory data → CartResponse
@@ -158,6 +138,7 @@ cart-service/src/main/java/com/shopmcp/cart/
 ├── client/
 │   ├── ProductClient.java
 │   ├── InventoryClient.java
+│   ├── InternalWebClientFactory.java    # adds X-Correlation-Id and, for a gateway user, X-User-Id
 │   └── dto/  ProductBatchRequest, ProductSnapshotDto, AvailabilityRequest, AvailabilityDto
 ├── exception/
 │   ├── CartItemNotFoundException.java
@@ -167,21 +148,25 @@ cart-service/src/main/java/com/shopmcp/cart/
 │   ├── ProductNotPurchasableException.java
 │   └── InsufficientStockException.java
 ├── security/
-│   └── SecurityConfig.java
+│   ├── GatewayUserFilter.java           # X-User-* headers → CurrentUser + GatewayAuthentication
+│   ├── GatewayHeaders.java              # X-User-Id, X-User-Email, X-User-Name, X-User-Roles, X-User-Permissions
+│   ├── GatewayAuthentication.java       # authorities ROLE_<role>
+│   ├── GatewayPermissions.java          # X-User-Permissions in the Reactor context
+│   ├── CurrentUser.java  CurrentUserResolver.java
+│   ├── SecurityConfig.java              # anyExchange().permitAll(), stateless
+│   └── ShopSecurity.java  SecuritySupportConfig.java  ProblemDetail* handlers
 └── config/
     ├── CartProperties.java
     └── OpenApiConfig.java
 
 src/main/resources/
 ├── application.yml
-├── application-local.yml
-├── db/migration/V1__create_tables.sql
-└── db/local/R__seed.sql
+└── firestore.indexes.json
 ```
 
 ## 7. Business rules
 
-1. **One cart per user** (`UNIQUE carts.user_id`). The user is always the JWT `sub`; no endpoint takes a cart id or user id from the client.
+1. **One cart per user** (`UNIQUE carts.user_id`). The user is always `X-User-Id`, which the gateway sets from the token's `sub`; no endpoint takes a cart id or user id from the client.
 2. The cart is **created lazily** on the first successful add. Reading a user's non‑existent cart returns `200` with an empty cart (never `404`).
 3. The cart stores **only `productId` and `quantity`** (+ timestamps). Name, price, image and stock are fetched live on every read.
 4. Quantity per line `1..10`. Adding a product already in the cart **increments** its line; if the new total exceeds 10 → `400 MAX_QUANTITY_EXCEEDED`.
@@ -193,8 +178,9 @@ src/main/resources/
 10. The cart **never reserves stock** (see §2).
 11. All writes for one cart are serialised by locking the cart row (`SELECT … FOR UPDATE`) inside a short transaction. **No HTTP call is made while a DB transaction is open.**
 12. Every write updates `carts.updated_at`.
-13. Delete operations are idempotent where the contract allows: `DELETE /api/v1/cart` and `DELETE /internal/v1/carts/{userId}` return `204` even when there is no cart. Removing a line that is not in the cart returns `404 CART_ITEM_NOT_FOUND`.
+13. Delete operations are idempotent where the contract allows: `DELETE /api/cart` and `DELETE /internal/carts/{userId}` return `204` even when there is no cart. Removing a line that is not in the cart returns `404 CART_ITEM_NOT_FOUND`.
 14. Response conventions for this service: `POST /cart/items` and `PATCH /cart/items/{productId}` return **`200` with the full enriched cart**; every `DELETE` returns **`204`** with no body.
+15. **The gateway authenticates and authorises; cart-service only reads the caller.** The api-gateway validates the Firebase ID token, runs the session check and its rule table, strips client-sent `X-User-*` headers and sets `X-User-Id`, `X-User-Email`, `X-User-Name`, `X-User-Roles`, `X-User-Permissions`. `GatewayUserFilter` turns them into the `CurrentUser`; `SecurityConfig` permits every exchange. No `X-User-Id` → anonymous → `401 UNAUTHORIZED` on every `/api/cart/**` endpoint. `/internal/**` has no token check: it is protected by the network (`server.address: 127.0.0.1`, or a private network where only the gateway is exposed).
 
 ## 8. Scheduled jobs
 

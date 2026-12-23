@@ -1,44 +1,46 @@
 # 06.3 — Product Service: API Endpoints
 
 Base URL via gateway: `http://localhost:8080`. Direct (local debugging and internal calls): `http://localhost:8083`.
-Legend: 🌐 public · 👤 USER · 🏪 VENDOR · 🔑 `perm` = requires that permission (ADMIN or any role holding it) · **(own)** = ownership enforced in SQL.
+Legend: 🌐 public · 🏪 `store:manage` (approved vendor, i.e. shop owner) · 🔑 `perm` = the gateway requires that permission (ADMIN or any role holding it) · **(own)** = scoped by product-service to the caller's own store.
 
-> **Admin access is permission-based.** Admin endpoints check a permission with `@PreAuthorize("hasAuthority('<permission>')")`, never a role name. System `ADMIN` holds every permission; custom roles (e.g. `CATALOG_MANAGER`) hold a subset. See [07-roles-and-permissions.md](../01-cross-cutting/07-roles-and-permissions.md) (catalog §3, enforcement §7.2).
+> **Access is enforced by the API gateway, not by this service.** The gateway's rule table (`shopmcp.gateway.access` in api-gateway) maps method + path to a required permission and rejects callers without it (`401` / `403`) before the request reaches product-service. product-service has no `@PreAuthorize`, no role checks and no role-specific paths (no `/api/admin/**`, no `/api/vendor/**`): there is one endpoint per resource under `/api/products`, and the data scope is decided here. The gateway is the only entry point and the only place that validates the Firebase ID token. It strips any client-sent `X-User-*` headers and, for authenticated calls, sets `X-User-Id`, `X-User-Email`, `X-User-Name`, `X-User-Roles` and `X-User-Permissions` (comma-joined effective permissions, `ADMIN` already expanded). product-service validates nothing; it builds the caller from these headers and uses the permissions to decide scope: `products:read` widens the product view, `store:manage` gives the owner view of the caller's own store on reads, and on the status `PATCH` `products:moderate` selects moderation rules while `store:manage` selects owner rules. `/internal/**` endpoints are hidden from `/v3/api-docs` (`springdoc.paths-to-exclude: /internal/**`). See [07-roles-and-permissions.md](../01-cross-cutting/07-roles-and-permissions.md).
 
 ## Summary
 
-| # | Method | Path | Access | Description |
-|---|---|---|---|---|
-| 1 | GET | `/api/v1/categories` | 🌐 | Active category tree (two levels) |
-| 2 | GET | `/api/v1/categories/{categoryId}` | 🌐 | One active category with children and breadcrumb |
-| 3 | GET | `/api/v1/products` | 🌐 | Search visible products, enriched with `inStock` and store name |
-| 4 | GET | `/api/v1/products/{productId}` | 🌐 | Product detail with images, attributes, breadcrumb, vendor, availability |
-| 5 | GET | `/api/v1/vendor/products` | 🏪 (own) | List my products (any status) |
-| 6 | POST | `/api/v1/vendor/products` | 🏪 | Create a product + its inventory record |
-| 7 | PUT | `/api/v1/vendor/products/{productId}` | 🏪 (own) | Update editable fields, replace attributes |
-| 8 | PATCH | `/api/v1/vendor/products/{productId}/status` | 🏪 (own) | Activate / deactivate my product |
-| 9 | POST | `/api/v1/vendor/products/{productId}/images` | 🏪 (own) | Upload an image (multipart) to GitHub |
-| 10 | DELETE | `/api/v1/vendor/products/{productId}/images/{imageId}` | 🏪 (own) | Delete an image (GitHub + DB) |
-| 11 | PATCH | `/api/v1/vendor/products/{productId}/images/{imageId}/primary` | 🏪 (own) | Make an image the primary one |
-| 12 | POST | `/api/v1/admin/categories` | 🔑 `categories:manage` | Create a category |
-| 13 | PUT | `/api/v1/admin/categories/{categoryId}` | 🔑 `categories:manage` | Update a category |
-| 14 | DELETE | `/api/v1/admin/categories/{categoryId}` | 🔑 `categories:manage` | Delete an empty category |
-| 15 | GET | `/api/v1/admin/products` | 🔑 `products:read` | Search all products (any status) |
-| 16 | PATCH | `/api/v1/admin/products/{productId}/status` | 🔑 `products:moderate` | Activate / deactivate any product |
-| 17 | POST | `/internal/v1/products/batch` | Internal | Product snapshots for cart / order |
-| 18 | PATCH | `/internal/v1/products/by-vendor/{vendorId}/visibility` | Internal | Hide / show all products of a vendor |
+| # | Method | Path | Access | Gateway rule | Description |
+|---|---|---|---|---|---|
+| 1 | GET | `/api/categories` | 🌐 | `catalog-public` | Active category tree (two levels) |
+| 2 | GET | `/api/categories/{categoryId}` | 🌐 | `catalog-public` | One active category with children and breadcrumb |
+| 3 | GET | `/api/products` | 🌐, widened by `products:read` or by `store:manage` + own `vendorId` | `catalog-public` | Search products. Public: visible products only. With `products:read`: any status, hidden products, `status` filter, managed fields. With `store:manage` and `vendorId` = own store: the same for the own store only |
+| 4 | GET | `/api/products/{productId}` | 🌐, widened by `products:read` or for the owning store | `catalog-public` | Product detail. Public: visible products only (else `404`). With `products:read`, or `store:manage` on an own product: any status, plus managed fields |
+| 5 | POST | `/api/products` | 🏪 (own) | `product-create` | Create a product in the caller's own store + its inventory record |
+| 6 | PUT | `/api/products/{productId}` | 🏪 (own) | `product-update` | Update editable fields, replace attributes |
+| 7 | PATCH | `/api/products/{productId}/status` | 🔑 `products:moderate` (any product) or 🏪 (own) | `product-status` | Activate / deactivate a product |
+| 8 | POST | `/api/products/{productId}/images` | 🏪 (own) | `product-images` | Upload an image (multipart) to GitHub |
+| 9 | DELETE | `/api/products/{productId}/images/{imageId}` | 🏪 (own) | `product-images` | Delete an image (GitHub + DB) |
+| 10 | PATCH | `/api/products/{productId}/images/{imageId}/primary` | 🏪 (own) | `product-images` | Make an image the primary one |
+| 11 | POST | `/api/categories` | 🔑 `categories:manage` | `categories-manage` | Create a category |
+| 12 | PUT | `/api/categories/{categoryId}` | 🔑 `categories:manage` | `categories-manage` | Update a category |
+| 13 | DELETE | `/api/categories/{categoryId}` | 🔑 `categories:manage` | `categories-manage` | Delete an empty category |
+| 14 | POST | `/internal/products/batch` | Internal | not routed, not in OpenAPI | Product snapshots for cart / order |
+| 15 | PATCH | `/internal/products/by-vendor/{vendorId}/visibility` | Internal | not routed, not in OpenAPI | Hide / show all products of a vendor |
 
 ## Conventions used on every endpoint
 
 - **Errors** use RFC 9457 Problem Details ([01-api-conventions.md §4.2](../01-cross-cutting/01-api-conventions.md#42-error-response--rfc-9457-problem-details)). Every endpoint can also return `500 INTERNAL_ERROR`, and the gateway can return `429 RATE_LIMITED`. These two are not repeated in the tables below.
-- **Auth errors** on non-public endpoints: `401 UNAUTHORIZED` / `401 TOKEN_EXPIRED` (no or bad JWT), `403 FORBIDDEN` (vendor endpoints: missing `VENDOR` role, checked by path rule **and** `@PreAuthorize("hasRole('VENDOR')")`; admin endpoints: caller lacks the endpoint's permission, checked by `@PreAuthorize("hasAuthority('…')")`, while the `/api/v1/admin/**` path rule only requires authentication).
-- **Vendor endpoints (5–11)** first resolve the caller's vendor via vendor-service (cached 60 s). Not `APPROVED` → `403 VENDOR_NOT_ACTIVE`. vendor-service down (cache miss) → `503 DOWNSTREAM_UNAVAILABLE` / `504 DOWNSTREAM_TIMEOUT`.
+- **Auth errors** on non-public endpoints: `401 UNAUTHORIZED` / `401 TOKEN_EXPIRED` / `401 TOKEN_REVOKED` come from the gateway (no, bad, expired or revoked ID token). product-service itself returns only `401 UNAUTHORIZED`, when an endpoint needs the caller's identity and the request has no `X-User-Id`. `403 FORBIDDEN` normally comes from the gateway, when the endpoint's gateway rule (`product-create`, `product-update`, `product-status`, `product-images`, `categories-manage`) finds the required permission missing. product-service itself returns `403 FORBIDDEN` only on #7 when neither `products:moderate` nor `store:manage` is forwarded. Store-scoped writes can also return `403 VENDOR_NOT_ACTIVE` (business rule).
+- **Store-scoped writes (5, 6, 8–10, and #7 without `products:moderate`)** first resolve the caller's vendor via vendor-service (cached 60 s). Not `APPROVED` → `403 VENDOR_NOT_ACTIVE`. vendor-service down (cache miss) → `503 DOWNSTREAM_UNAVAILABLE` / `504 DOWNSTREAM_TIMEOUT`. Another store's product → `404 PRODUCT_NOT_FOUND`.
+- **Owner view on reads (3, 4):** with `store:manage` forwarded and an `X-User-Id`, the service resolves the caller's vendor the same way (#3 only when `vendorId` is set). Not approved → the public view.
 - **Common request headers**
 
 | Header | Required | Notes |
 |---|---|---|
-| `Authorization: Bearer <jwt>` | Non-public endpoints | Ignored on public GETs |
-| `Content-Type: application/json` | Bodies (except #9 multipart) | |
+| `Authorization: Bearer <Firebase ID token>` | Non-public endpoints (client → gateway) | Validated by the gateway only (also on public `GET`s when present). product-service never reads it |
+| `X-User-Id` | Set by the gateway | Token `sub`. Absent → anonymous caller; endpoints that need the caller return `401 UNAUTHORIZED` |
+| `X-User-Email`, `X-User-Name` | Set by the gateway | URL-encoded UTF-8, omitted when the token has none. Decoded into `CurrentUser.email` / `name` |
+| `X-User-Roles` | Set by the gateway | Comma-joined roles; become `ROLE_<role>` authorities |
+| `X-User-Permissions` | Set by the gateway | Comma-joined effective permissions of the caller. `products:read` widens #3 and #4 (read even without `X-User-Id`), `store:manage` scopes #3–#10 to the own store (needs `X-User-Id`), `products:moderate` selects the moderation rules of #7 |
+| `Content-Type: application/json` | Bodies (except #8 multipart) | |
 | `X-Correlation-Id` | No | Generated by the gateway if missing, echoed on the response |
 
 Example error body (used by all endpoints):
@@ -49,7 +51,7 @@ Example error body (used by all endpoints):
   "title": "Product not found",
   "status": 404,
   "detail": "Product '2e7d9c1b-8a6f-4e3d-b5c2-9f0a1e2d3c4b' was not found.",
-  "instance": "/api/v1/vendor/products/2e7d9c1b-8a6f-4e3d-b5c2-9f0a1e2d3c4b",
+  "instance": "/api/products/2e7d9c1b-8a6f-4e3d-b5c2-9f0a1e2d3c4b",
   "code": "PRODUCT_NOT_FOUND",
   "traceId": "4bf92f3577b34da6a3ce929d0e0e4736",
   "correlationId": "c0a8012e-7f3a-4c1e-9a7a-2b1d5f0c9e11",
@@ -65,8 +67,8 @@ Example error body (used by all endpoints):
 
 | | |
 |---|---|
-| Method & path | `GET /api/v1/categories` |
-| Via gateway | `http://localhost:8080/api/v1/categories` |
+| Method & path | `GET /api/categories` |
+| Via gateway | `http://localhost:8080/api/categories` |
 | Access | 🌐 |
 | Idempotent | yes (read-only) |
 
@@ -122,15 +124,15 @@ Example error body (used by all endpoints):
 **curl example**
 
 ```bash
-curl -s http://localhost:8080/api/v1/categories
+curl -s http://localhost:8080/api/categories
 ```
 
 ### 2. Get category
 
 | | |
 |---|---|
-| Method & path | `GET /api/v1/categories/{categoryId}` |
-| Via gateway | `http://localhost:8080/api/v1/categories/{categoryId}` |
+| Method & path | `GET /api/categories/{categoryId}` |
+| Via gateway | `http://localhost:8080/api/categories/{categoryId}` |
 | Access | 🌐 (active categories only) |
 | Idempotent | yes |
 
@@ -179,20 +181,20 @@ curl -s http://localhost:8080/api/v1/categories
 **curl example**
 
 ```bash
-curl -s http://localhost:8080/api/v1/categories/8d3f2a71-6c4b-4e19-a2d5-7f0b9c1e3a42
+curl -s http://localhost:8080/api/categories/8d3f2a71-6c4b-4e19-a2d5-7f0b9c1e3a42
 ```
 
 ---
 
-## Public — products
+## Catalog — products
 
 ### 3. Search products
 
 | | |
 |---|---|
-| Method & path | `GET /api/v1/products` |
-| Via gateway | `http://localhost:8080/api/v1/products` |
-| Access | 🌐 (only `status = ACTIVE AND vendor_active = true`) |
+| Method & path | `GET /api/products` |
+| Via gateway | `http://localhost:8080/api/products` |
+| Access | 🌐 gateway rule `catalog-public`. Public view: only `status = ACTIVE AND vendor_active = true`. With `products:read` forwarded: every product in any status, hidden ones included. With `store:manage` forwarded and `vendorId` = the caller's own store: every product of that store in any status (owner view). `vendorId` of another store → public view of that store |
 | Idempotent | yes |
 
 **Request headers** — `X-Correlation-Id` (optional).
@@ -201,23 +203,24 @@ curl -s http://localhost:8080/api/v1/categories/8d3f2a71-6c4b-4e19-a2d5-7f0b9c1e
 
 | Name | Type | Required | Default | Validation |
 |---|---|---|---|---|
-| `q` | string | no | — | 2–100 chars. Matches `name` (contains) or `brand` (prefix), case-insensitive. `%`, `_`, `\` are escaped |
+| `q` | string | no | — | 2–100 chars. Matches `name` (contains) or `brand` (prefix), case-insensitive. With `products:read` it also matches the SKU. `%`, `_`, `\` are escaped |
+| `status` | enum | no | all | `ACTIVE` \| `INACTIVE`. Applied with `products:read` and in the owner view; ignored in the public view (always `ACTIVE`) |
 | `categoryId` | UUID | no | — | `@UUID`. A **parent** id also matches products in all its child categories. Unknown id → empty page |
-| `vendorId` | UUID | no | — | `@UUID` |
+| `vendorId` | UUID | no | — | `@UUID`. With `store:manage` and the caller's own vendor id → owner view |
 | `minPrice` | decimal | no | — | `≥ 0`, 2 decimals |
 | `maxPrice` | decimal | no | — | `≥ 0`, `≥ minPrice` |
 | `page` | int | no | `0` | `≥ 0` |
 | `size` | int | no | `20` | 1–100 |
-| `sort` | string | no | `createdAt,desc` | `price`, `createdAt` or `name`, optional `,asc` / `,desc`. Anything else → `400` |
+| `sort` | string | no | `createdAt,desc` | `price`, `createdAt` or `name` (plus `updatedAt` with `products:read` or in the owner view), optional `,asc` / `,desc`. Anything else → `400` |
 
 > **There is no `inStock` filter.** Stock lives in inventory-service's database, and product-service must not read it. Filtering by stock would mean fetching availability for *every* matching product before paginating, which breaks pagination and would hammer inventory-service. `inStock` is therefore **enrichment only**: one availability call for the current page. When Kafka arrives, inventory will publish stock events and product-service will keep a local `in_stock` copy that can be filtered and indexed.
 
 **Request body** — none.
 
 **Processing flow**
-1. Bind query parameters into `ProductSearchCriteria` (`@Valid @ModelAttribute`), apply defaults, validate `sort` against the allow-list (`price → price`, `createdAt → created_at`, `name → name`, tie-breaker `id`).
+1. Bind query parameters into `ProductSearchCriteria` (`@Valid @ModelAttribute`). `ProductController` asks `CatalogViewerResolver.forSearch(vendorId)` for a `CatalogViewer`: `everything()` with `products:read`; `owner(ownVendorId)` with `store:manage`, an `X-User-Id` and `vendorId` set (vendor resolved through `VendorContextService`, not approved → public); otherwise `publicOnly()`. `ProductQueryService.search(criteria, viewer)` turns it into `CatalogView.FULL` (everything, or owner with `vendorId` = own store) or `CatalogView.PUBLIC`. Apply defaults, validate `sort` against the view's allow-list (`price → price`, `createdAt → created_at`, `name → name`, `updatedAt → updated_at` in the FULL view only, tie-breaker `id`).
 2. If `categoryId` is set: `CategoryService.resolveSubtreeIds(categoryId)` → `[categoryId, child ids…]`. Unknown → return an empty page immediately.
-3. Build `ProductFilter(q, categoryIds, vendorId, statuses=[ACTIVE], vendorActive=true, minPrice, maxPrice)`.
+3. Build the filter. PUBLIC: `ProductFilter(q, categoryIds, vendorId, statuses=[ACTIVE], vendorActive=true, minPrice, maxPrice)`. FULL: `ProductFilter(q (management tokens), categoryIds, vendorId, status (optional), vendorActive=any, minPrice, maxPrice)`.
 4. `Mono.zip(productQueryRepository.search(filter, pageable).collectList(), productQueryRepository.count(filter))`. Example SQL:
    ```sql
    SELECT p.* FROM products p
@@ -232,9 +235,9 @@ curl -s http://localhost:8080/api/v1/categories/8d3f2a71-6c4b-4e19-a2d5-7f0b9c1e
 6. Enrich the page **in parallel** (`Mono.zip`):
    - Primary images: `findPrimaryByProductIdIn(ids)` (DB).
    - Categories: names for `CategoryRefResponse` (DB, one `findAllById`).
-   - Vendors: **one** `POST /internal/v1/vendors/batch {vendorIds: distinct}`. On error/timeout/open circuit → empty map and `WARN` (store names omitted).
-   - Availability: **one** `POST /internal/v1/inventory/availability {productIds}`. On error/timeout/open circuit → `null` map and `WARN` → every item gets `inStock: null`.
-7. Map each product to `ProductSummaryResponse` and wrap in `PageResponse`.
+   - Vendors: **one** `POST /internal/vendors/batch {vendorIds: distinct}`. On error/timeout/open circuit → empty map and `WARN` (store names omitted).
+   - Availability: **one** `POST /internal/inventory/availability {productIds}`. On error/timeout/open circuit → `null` map and `WARN` → every item gets `inStock: null`.
+7. Map each product to `ProductSummaryResponse` (`ProductMapper.toSummary` in the PUBLIC view, `toFullSummary` in the FULL view) and wrap in `PageResponse`.
 
 **Success response** — `200 OK`
 
@@ -250,7 +253,7 @@ curl -s http://localhost:8080/api/v1/categories/8d3f2a71-6c4b-4e19-a2d5-7f0b9c1e
       "mrp": 4490.00,
       "currency": "INR",
       "discountPercent": 71,
-      "primaryImageUrl": "https://raw.githubusercontent.com/shopmcp-dev/shopmcp-images/main/products/7c9e6679-7425-40de-944b-e07fc1f90ae7/9f1c2d3e-4b5a-4c6d-8e7f-0a1b2c3d4e5f/b8e2c4a6-1d3f-4e5a-9b7c-2d4f6a8c0e1b.jpg",
+      "primaryImageUrl": "https://raw.githubusercontent.com/koushikdama2003/shopmcp-images/main/products/7c9e6679-7425-40de-944b-e07fc1f90ae7/9f1c2d3e-4b5a-4c6d-8e7f-0a1b2c3d4e5f/b8e2c4a6-1d3f-4e5a-9b7c-2d4f6a8c0e1b.jpg",
       "category": { "id": "8d3f2a71-6c4b-4e19-a2d5-7f0b9c1e3a42", "name": "Audio", "slug": "audio" },
       "vendor": { "id": "7c9e6679-7425-40de-944b-e07fc1f90ae7", "storeName": "Acme Audio" },
       "inStock": true
@@ -280,27 +283,65 @@ curl -s http://localhost:8080/api/v1/categories/8d3f2a71-6c4b-4e19-a2d5-7f0b9c1e
 
 Degraded (inventory-service down): same shape, but every item has `"inStock": null`. If vendor-service is down, `vendor` is `{ "id": "…" }` without `storeName`.
 
+**Widened view** (`X-User-Permissions` contains `products:read`, or the owner view of the own `vendorId`) — same `PageResponse` and item shape, plus the managed fields `vendorId`, `sku`, `status`, `vendorActive`, `createdAt`, `updatedAt` (they are `null`, and therefore omitted, in the public view):
+
+```json
+{
+  "content": [
+    {
+      "id": "4d3c2b1a-0f9e-4d8c-a7b6-5e4f3d2c1b0a",
+      "name": "Campus North Plus Running Shoes",
+      "slug": "campus-north-plus-running-shoes-4d3c2b",
+      "brand": "Campus",
+      "price": 1149.00,
+      "mrp": 1999.00,
+      "currency": "INR",
+      "discountPercent": 42,
+      "category": { "id": "f7a1c3e5-9b2d-4c8f-a6e4-0d1b3c5e7f29", "name": "Men's Footwear", "slug": "mens-footwear" },
+      "vendor": { "id": "1b4e28ba-2fa1-41d2-883f-0016d3cca427", "storeName": "Sneaker Street" },
+      "inStock": true,
+      "vendorId": "1b4e28ba-2fa1-41d2-883f-0016d3cca427",
+      "sku": "SS-CMP-NORTH-9",
+      "status": "ACTIVE",
+      "vendorActive": false,
+      "createdAt": "2026-10-09T12:00:00.000Z",
+      "updatedAt": "2026-10-14T08:30:00.000Z"
+    }
+  ],
+  "page": 0, "size": 20, "totalElements": 1, "totalPages": 1, "first": true, "last": true
+}
+```
+
 **Error responses**
 
 | Status | Code | When |
 |---|---|---|
-| 400 | `VALIDATION_FAILED` | Bad UUID, `q` too short/long, `size > 100`, `minPrice > maxPrice`, sort field not allowed |
+| 400 | `VALIDATION_FAILED` | Bad UUID, `q` too short/long, `size > 100`, `minPrice > maxPrice`, unknown `status`, sort field not allowed (`updatedAt` in the public view) |
+| 401 | `UNAUTHORIZED` / `TOKEN_EXPIRED` | Gateway: a bearer token is present but invalid or expired (product-service itself never rejects a public read) |
 
-> Downstream failures **never** fail this endpoint (degraded read).
+> Enrichment failures **never** fail this endpoint (degraded read). In the owner view, a vendor-service failure on the caller's own vendor lookup (cache miss) → `503` / `504`.
 
 **curl example**
 
 ```bash
-curl -s "http://localhost:8080/api/v1/products?q=boat&categoryId=5b0e6c1a-2f4d-4a8e-9c3b-1d2e3f4a5b60&maxPrice=2000&sort=price,asc&page=0&size=20"
+curl -s "http://localhost:8080/api/products?q=boat&categoryId=5b0e6c1a-2f4d-4a8e-9c3b-1d2e3f4a5b60&maxPrice=2000&sort=price,asc&page=0&size=20"
+
+curl -s "http://localhost:8080/api/products?vendorId=1b4e28ba-2fa1-41d2-883f-0016d3cca427&status=INACTIVE&sort=updatedAt,desc" \
+  -H "Authorization: Bearer $CATALOG_STAFF_TOKEN"
+
+curl -s "http://localhost:8080/api/products?vendorId=7c9e6679-7425-40de-944b-e07fc1f90ae7&status=INACTIVE&sort=updatedAt,desc" \
+  -H "Authorization: Bearer $VENDOR_TOKEN"
 ```
+
+The second call returns the widened view when the caller's effective permissions include `products:read` (the gateway forwards them); otherwise the same request returns the public view. The third call is a shop owner listing their own store (it replaces the old `GET /api/vendor/products`): every status, the old filters `q`, `status`, `categoryId`, `page`, `size`, `sort`, and the managed fields. Another owner sending the same `vendorId` gets only that store's visible products.
 
 ### 4. Get product detail
 
 | | |
 |---|---|
-| Method & path | `GET /api/v1/products/{productId}` |
-| Via gateway | `http://localhost:8080/api/v1/products/{productId}` |
-| Access | 🌐 (only `ACTIVE` + `vendor_active`) |
+| Method & path | `GET /api/products/{productId}` |
+| Via gateway | `http://localhost:8080/api/products/{productId}` |
+| Access | 🌐 gateway rule `catalog-public`. Public view: only `ACTIVE` + `vendor_active`. With `products:read` forwarded, or `store:manage` and the product belongs to the caller's own store: any status |
 | Idempotent | yes |
 
 **Request headers** — `X-Correlation-Id` (optional).
@@ -314,13 +355,13 @@ curl -s "http://localhost:8080/api/v1/products?q=boat&categoryId=5b0e6c1a-2f4d-4
 **Request body** — none.
 
 **Processing flow**
-1. `findByIdAndStatusAndVendorActiveTrue(productId, ACTIVE)`. Empty (unknown, `INACTIVE`, or vendor suspended) → `404 PRODUCT_NOT_FOUND`.
+1. `ProductController` asks `CatalogViewerResolver.forDetail()` for the `CatalogViewer` (everything with `products:read`; owner of the own store with `store:manage` and an `X-User-Id`; else public only) and calls `ProductQueryService.findById(productId, viewer)`. Load the product; the view is FULL when the viewer sees everything or owns `product.vendorId`, else PUBLIC. PUBLIC: unknown, `INACTIVE`, or vendor suspended → `404 PRODUCT_NOT_FOUND`. FULL: only unknown → `404`.
 2. In parallel (`Mono.zip`):
    - Images ordered by `display_order`, attributes ordered by `name` (DB).
    - Category + breadcrumb (`CategoryService.breadcrumb`). Shown even if the category was later deactivated.
-   - Vendor: `POST /internal/v1/vendors/batch {vendorIds:[vendorId]}` → degraded to `{id}` on failure.
-   - Availability: `POST /internal/v1/inventory/availability {productIds:[productId]}` → degraded to `{availableQuantity:null, inStock:null}` on failure. If inventory answers but has no record for the product → `{availableQuantity:0, inStock:false}`.
-3. Map to `ProductDetailResponse`.
+   - Vendor: `POST /internal/vendors/batch {vendorIds:[vendorId]}` → degraded to `{id}` on failure.
+   - Availability: `POST /internal/inventory/availability {productIds:[productId]}` → degraded to `{availableQuantity:null, inStock:null}` on failure. If inventory answers but has no record for the product → `{availableQuantity:0, inStock:false}`.
+3. Map to `ProductDetailResponse` (`toDetail` in the PUBLIC view; `toFullDetail` in the FULL view, which adds `vendorId`, `status` and `vendorActive`).
 
 **Success response** — `200 OK`
 
@@ -345,7 +386,7 @@ curl -s "http://localhost:8080/api/v1/products?q=boat&categoryId=5b0e6c1a-2f4d-4
   "images": [
     {
       "id": "b8e2c4a6-1d3f-4e5a-9b7c-2d4f6a8c0e1b",
-      "url": "https://raw.githubusercontent.com/shopmcp-dev/shopmcp-images/main/products/7c9e6679-7425-40de-944b-e07fc1f90ae7/9f1c2d3e-4b5a-4c6d-8e7f-0a1b2c3d4e5f/b8e2c4a6-1d3f-4e5a-9b7c-2d4f6a8c0e1b.jpg",
+      "url": "https://raw.githubusercontent.com/koushikdama2003/shopmcp-images/main/products/7c9e6679-7425-40de-944b-e07fc1f90ae7/9f1c2d3e-4b5a-4c6d-8e7f-0a1b2c3d4e5f/b8e2c4a6-1d3f-4e5a-9b7c-2d4f6a8c0e1b.jpg",
       "contentType": "image/jpeg",
       "sizeBytes": 284512,
       "altText": "boAt Airdopes 141 in Bold Black",
@@ -367,103 +408,35 @@ curl -s "http://localhost:8080/api/v1/products?q=boat&categoryId=5b0e6c1a-2f4d-4
 
 Degraded: `"availability": { "availableQuantity": null, "inStock": null }`.
 
+Widened view (`products:read`, or the owning store with `store:manage`): same body plus `"vendorId"`, `"status"` (e.g. `"INACTIVE"`) and `"vendorActive"`; a hidden product is returned with `200` instead of `404`.
+
 **Error responses**
 
 | Status | Code | When |
 |---|---|---|
 | 400 | `VALIDATION_FAILED` | `productId` is not a UUID |
-| 404 | `PRODUCT_NOT_FOUND` | Unknown, `INACTIVE`, or vendor suspended |
+| 401 | `UNAUTHORIZED` / `TOKEN_EXPIRED` | Gateway: a bearer token is present but invalid or expired (product-service itself never rejects a public read) |
+| 404 | `PRODUCT_NOT_FOUND` | Unknown; in the public view also `INACTIVE` or vendor suspended (also for a `store:manage` caller who does not own it) |
 
 **curl example**
 
 ```bash
-curl -s http://localhost:8080/api/v1/products/9f1c2d3e-4b5a-4c6d-8e7f-0a1b2c3d4e5f
+curl -s http://localhost:8080/api/products/9f1c2d3e-4b5a-4c6d-8e7f-0a1b2c3d4e5f
 ```
 
 ---
 
-## Vendor — my products
+## Product writes
 
-### 5. List my products
+Writes go to the same `/api/products` resource. The gateway requires `store:manage` (an approved vendor, i.e. a shop owner) or, for the status change, `products:moderate`; product-service scopes the data to the caller's own store.
 
-| | |
-|---|---|
-| Method & path | `GET /api/v1/vendor/products` |
-| Via gateway | `http://localhost:8080/api/v1/vendor/products` |
-| Access | 🏪 (own: `WHERE vendor_id = :myVendorId`) |
-| Idempotent | yes |
-
-**Request headers** — `Authorization` (required), `X-Correlation-Id`.
-
-**Path / query parameters**
-
-| Name | Type | Required | Default | Validation |
-|---|---|---|---|---|
-| `q` | string | no | — | 2–100 chars, matches `name` (contains) or `sku` (prefix) |
-| `status` | enum | no | all | `ACTIVE` \| `INACTIVE` |
-| `categoryId` | UUID | no | — | exact category (no subtree) |
-| `page` | int | no | `0` | `≥ 0` |
-| `size` | int | no | `20` | 1–100 |
-| `sort` | string | no | `createdAt,desc` | `createdAt`, `updatedAt`, `name`, `price` |
-
-**Request body** — none.
-
-**Processing flow**
-1. Validate criteria.
-2. `VendorContextService.requireApprovedVendor(user)` → `vendorId` (cache 60 s). Not `APPROVED` → `403 VENDOR_NOT_ACTIVE`.
-3. `ProductFilter(q, [categoryId], vendorId, statuses = status or both, vendorActive = any)`. Search + count zipped.
-4. Load primary images and category names for the page (DB only). Stock is **not** included: vendors use `/api/v1/vendor/inventory`.
-
-**Success response** — `200 OK`
-
-```json
-{
-  "content": [
-    {
-      "id": "6a5b4c3d-2e1f-4a0b-9c8d-7e6f5a4b3c2d",
-      "vendorId": "7c9e6679-7425-40de-944b-e07fc1f90ae7",
-      "sku": "ACME-SW-PULSE2",
-      "name": "Noise ColorFit Pulse 2 Smartwatch",
-      "slug": "noise-colorfit-pulse-2-smartwatch-6a5b4c",
-      "brand": "Noise",
-      "price": 1799.00,
-      "mrp": 5999.00,
-      "currency": "INR",
-      "status": "INACTIVE",
-      "vendorActive": true,
-      "category": { "id": "a4c71e92-3b5d-4f60-8e1a-2c9d7b6f0e13", "name": "Wearables", "slug": "wearables" },
-      "createdAt": "2026-10-11T06:40:00.000Z",
-      "updatedAt": "2026-10-13T09:02:17.331Z"
-    }
-  ],
-  "page": 0, "size": 20, "totalElements": 3, "totalPages": 1, "first": true, "last": true
-}
-```
-
-**Error responses**
-
-| Status | Code | When |
-|---|---|---|
-| 400 | `VALIDATION_FAILED` | Bad criteria |
-| 401 | `UNAUTHORIZED` / `TOKEN_EXPIRED` | No or bad JWT |
-| 403 | `FORBIDDEN` | No `VENDOR` role |
-| 403 | `VENDOR_NOT_ACTIVE` | Vendor `PENDING` / `REJECTED` / `SUSPENDED` / no profile |
-| 503 / 504 | `DOWNSTREAM_UNAVAILABLE` / `DOWNSTREAM_TIMEOUT` | vendor-service unreachable on a cache miss |
-
-**curl example**
-
-```bash
-curl -s "http://localhost:8080/api/v1/vendor/products?status=INACTIVE&sort=updatedAt,desc" \
-  -H "Authorization: Bearer $VENDOR_TOKEN"
-```
-
-### 6. Create product
+### 5. Create product
 
 | | |
 |---|---|
-| Method & path | `POST /api/v1/vendor/products` |
-| Via gateway | `http://localhost:8080/api/v1/vendor/products` |
-| Access | 🏪 (product is created for the caller's own vendor; `vendorId` is never accepted from the body) |
+| Method & path | `POST /api/products` |
+| Via gateway | `http://localhost:8080/api/products` |
+| Access | 🏪 `store:manage`, gateway rule `product-create`. The product is created in the caller's own store; `vendorId` is never accepted from the body. Handled by `ProductManagementController` → `ProductManagementService` |
 | Idempotent | no. A retry after a lost response returns `409 SKU_ALREADY_EXISTS`, which tells the client the first attempt succeeded |
 
 **Request headers** — `Authorization` (required), `Content-Type: application/json`, `X-Correlation-Id`.
@@ -511,13 +484,13 @@ curl -s "http://localhost:8080/api/v1/vendor/products?status=INACTIVE&sort=updat
 4. Normalize SKU, then `existsByVendorIdAndSku` → `409 SKU_ALREADY_EXISTS`.
 5. Build the entity: `markNew()` (UUID), slug `boat-airdopes-141-9f1c2d`, `mrp` defaulted, `currency = INR`, `status = ACTIVE`, `vendorActive = true`.
 6. **Local transaction** (`TransactionalOperator`): insert `products` + insert `product_attributes`. A `DuplicateKeyException` on `uk_products_vendor_sku` (race) → `409 SKU_ALREADY_EXISTS`. The transaction **commits** before step 7.
-7. `InventoryClient.createInventory({productId, vendorId, initialQuantity: initialStock, lowStockThreshold})` → `POST /internal/v1/inventory`, 2 s timeout, up to 2 retries on transient errors. `409 INVENTORY_ALREADY_EXISTS` is treated as **success** (an earlier attempt whose response was lost already created it).
+7. `InventoryClient.createInventory({productId, vendorId, initialQuantity: initialStock, lowStockThreshold})` → `POST /internal/inventory`, 2 s timeout, up to 2 retries on transient errors. `409 INVENTORY_ALREADY_EXISTS` is treated as **success** (an earlier attempt whose response was lost already created it).
 8. **If step 7 fails** (connect error, 5xx, open circuit, timeout, or an unexpected 4xx): **compensate** with `productRepository.deleteById(productId)` (attributes cascade), log `WARN` with `productId`, then return `503 DOWNSTREAM_UNAVAILABLE` (or `504 DOWNSTREAM_TIMEOUT`). If the compensation itself fails → log `ERROR` ("orphan product without inventory"). The product stays hidden from buyers in practice, because cart and checkout need an inventory record.
 9. Map to `ManagedProductResponse` (with `inventory` from the `InventoryDto`) and return `201`.
 
 > **Why compensation and not a distributed transaction?** `product_db` and `inventory_db` belong to different services. XA/2PC would need both services to share a transaction coordinator, hold locks across a network hop, and fail badly when one side is down, and R2DBC does not support XA anyway. Instead the product row is committed first, then inventory is called, and on failure the product is deleted again (a **compensating action**). The window where a product exists without inventory is a few seconds and harmless: the vendor gets an error and retries. A timeout where inventory *did* create the record leaves an orphan inventory row keyed by a product id that no longer exists, which no one can reference. This is acceptable now. A reconciliation job, or the outbox pattern when Kafka arrives, removes it later.
 
-**Success response** — `201 Created`, `Location: /api/v1/products/9f1c2d3e-4b5a-4c6d-8e7f-0a1b2c3d4e5f`
+**Success response** — `201 Created`, `Location: /api/products/9f1c2d3e-4b5a-4c6d-8e7f-0a1b2c3d4e5f`
 
 ```json
 {
@@ -553,8 +526,8 @@ curl -s "http://localhost:8080/api/v1/vendor/products?status=INACTIVE&sort=updat
 |---|---|---|
 | 400 | `VALIDATION_FAILED` | Field rules, `mrp < price`, duplicate attribute names, > 20 attributes, category not a leaf |
 | 400 | `MALFORMED_REQUEST` | Unparseable JSON |
-| 401 | `UNAUTHORIZED` / `TOKEN_EXPIRED` | No or bad JWT |
-| 403 | `FORBIDDEN` | No `VENDOR` role |
+| 401 | `UNAUTHORIZED` / `TOKEN_EXPIRED` | Gateway: no, invalid or expired ID token. product-service: `UNAUTHORIZED` when the request has no `X-User-Id` |
+| 403 | `FORBIDDEN` | Returned by the gateway: rule `product-create`, caller lacks `store:manage` |
 | 403 | `VENDOR_NOT_ACTIVE` | Vendor not `APPROVED` |
 | 404 | `CATEGORY_NOT_FOUND` | Unknown or inactive category |
 | 409 | `SKU_ALREADY_EXISTS` | SKU already used by this vendor |
@@ -564,7 +537,7 @@ curl -s "http://localhost:8080/api/v1/vendor/products?status=INACTIVE&sort=updat
 **curl example**
 
 ```bash
-curl -s -X POST http://localhost:8080/api/v1/vendor/products \
+curl -s -X POST http://localhost:8080/api/products \
   -H "Authorization: Bearer $VENDOR_TOKEN" \
   -H "Content-Type: application/json" \
   -d '{
@@ -579,13 +552,13 @@ curl -s -X POST http://localhost:8080/api/v1/vendor/products \
       }'
 ```
 
-### 7. Update product
+### 6. Update product
 
 | | |
 |---|---|
-| Method & path | `PUT /api/v1/vendor/products/{productId}` |
-| Via gateway | `http://localhost:8080/api/v1/vendor/products/{productId}` |
-| Access | 🏪 (own: `findByIdAndVendorId`) |
+| Method & path | `PUT /api/products/{productId}` |
+| Via gateway | `http://localhost:8080/api/products/{productId}` |
+| Access | 🏪 `store:manage`, gateway rule `product-update`. Own store only (`findByIdAndVendorId`); another store's product → `404` |
 | Idempotent | yes (full replacement of editable fields) |
 
 **Request headers** — `Authorization` (required), `Content-Type: application/json`, `X-Correlation-Id`.
@@ -632,12 +605,12 @@ curl -s -X POST http://localhost:8080/api/v1/vendor/products \
 3. `findByIdAndVendorId(productId, vendorId)` → empty → `404 PRODUCT_NOT_FOUND` (also when it belongs to another vendor).
 4. If `categoryId` changed → `requireActiveLeaf` (404 / 400).
 5. **Transaction:** apply fields → `save(product)` (`@Version` check) → `deleteAllByProductId` → insert new attributes.
-6. `OptimisticLockingFailureException` (a concurrent admin status change or visibility update) → re-run steps 3–5 once.
+6. `OptimisticLockingFailureException` (a concurrent moderation status change or visibility update) → re-run steps 3–5 once.
 7. Load images and return `ManagedProductResponse` (no `inventory` block).
 
 > Price changes take effect immediately for carts (carts read live prices) but never change existing orders (orders snapshot `unit_price`).
 
-**Success response** — `200 OK` — `ManagedProductResponse` (same shape as #6 without `inventory`, `version` incremented).
+**Success response** — `200 OK` — `ManagedProductResponse` (same shape as #5 without `inventory`, `version` incremented).
 
 ```json
 {
@@ -652,7 +625,7 @@ curl -s -X POST http://localhost:8080/api/v1/vendor/products \
   "status": "ACTIVE",
   "vendorActive": true,
   "category": { "id": "8d3f2a71-6c4b-4e19-a2d5-7f0b9c1e3a42", "name": "Audio", "slug": "audio" },
-  "images": [ { "id": "b8e2c4a6-1d3f-4e5a-9b7c-2d4f6a8c0e1b", "url": "https://raw.githubusercontent.com/shopmcp-dev/shopmcp-images/main/products/7c9e6679-7425-40de-944b-e07fc1f90ae7/9f1c2d3e-4b5a-4c6d-8e7f-0a1b2c3d4e5f/b8e2c4a6-1d3f-4e5a-9b7c-2d4f6a8c0e1b.jpg", "contentType": "image/jpeg", "sizeBytes": 284512, "primary": true, "displayOrder": 0, "createdAt": "2026-10-14T10:20:02.004Z" } ],
+  "images": [ { "id": "b8e2c4a6-1d3f-4e5a-9b7c-2d4f6a8c0e1b", "url": "https://raw.githubusercontent.com/koushikdama2003/shopmcp-images/main/products/7c9e6679-7425-40de-944b-e07fc1f90ae7/9f1c2d3e-4b5a-4c6d-8e7f-0a1b2c3d4e5f/b8e2c4a6-1d3f-4e5a-9b7c-2d4f6a8c0e1b.jpg", "contentType": "image/jpeg", "sizeBytes": 284512, "primary": true, "displayOrder": 0, "createdAt": "2026-10-14T10:20:02.004Z" } ],
   "attributes": [
     { "name": "ANC", "value": "Up to 32 dB" },
     { "name": "Battery Life", "value": "42 hours" },
@@ -670,7 +643,7 @@ curl -s -X POST http://localhost:8080/api/v1/vendor/products \
 |---|---|---|
 | 400 | `VALIDATION_FAILED` | Field rules, `mrp < price`, category not a leaf |
 | 400 | `MALFORMED_REQUEST` | Unparseable JSON |
-| 401 / 403 | `UNAUTHORIZED` / `FORBIDDEN` | Auth / role |
+| 401 / 403 | `UNAUTHORIZED` / `FORBIDDEN` | No or bad ID token (gateway) or no `X-User-Id` (service) / gateway rule `product-update` (no `store:manage`) |
 | 403 | `VENDOR_NOT_ACTIVE` | Vendor not `APPROVED` |
 | 404 | `PRODUCT_NOT_FOUND` | Unknown or not owned |
 | 404 | `CATEGORY_NOT_FOUND` | New category unknown or inactive |
@@ -679,7 +652,7 @@ curl -s -X POST http://localhost:8080/api/v1/vendor/products \
 **curl example**
 
 ```bash
-curl -s -X PUT http://localhost:8080/api/v1/vendor/products/9f1c2d3e-4b5a-4c6d-8e7f-0a1b2c3d4e5f \
+curl -s -X PUT http://localhost:8080/api/products/9f1c2d3e-4b5a-4c6d-8e7f-0a1b2c3d4e5f \
   -H "Authorization: Bearer $VENDOR_TOKEN" \
   -H "Content-Type: application/json" \
   -d '{ "name": "boAt Airdopes 141 ANC", "brand": "boAt", "price": 1499.00, "mrp": 4990.00,
@@ -687,13 +660,13 @@ curl -s -X PUT http://localhost:8080/api/v1/vendor/products/9f1c2d3e-4b5a-4c6d-8
         "attributes": [ { "name": "Color", "value": "Bold Black" } ] }'
 ```
 
-### 8. Change my product's status
+### 7. Change product status
 
 | | |
 |---|---|
-| Method & path | `PATCH /api/v1/vendor/products/{productId}/status` |
-| Via gateway | `http://localhost:8080/api/v1/vendor/products/{productId}/status` |
-| Access | 🏪 (own) |
+| Method & path | `PATCH /api/products/{productId}/status` |
+| Via gateway | `http://localhost:8080/api/products/{productId}/status` |
+| Access | 🔑 `products:moderate` **or** 🏪 `store:manage`, gateway rule `product-status`. One endpoint for both: `ProductManagementController` → `ProductManagementService.changeStatus`, which picks the rules from the forwarded permissions |
 | Idempotent | yes (setting the current status is a no-op) |
 
 **Request headers** — `Authorization` (required), `Content-Type: application/json`, `X-Correlation-Id`.
@@ -704,7 +677,7 @@ curl -s -X PUT http://localhost:8080/api/v1/vendor/products/9f1c2d3e-4b5a-4c6d-8
 |---|---|---|---|---|
 | `productId` | path, UUID | yes | — | `@UUID` |
 
-**Request body**
+**Request body** — `UpdateProductStatusRequest` (one record for both cases)
 
 ```json
 { "status": "INACTIVE", "reason": "Out of season" }
@@ -713,48 +686,56 @@ curl -s -X PUT http://localhost:8080/api/v1/vendor/products/9f1c2d3e-4b5a-4c6d-8
 | Field | Type | Required | Rules |
 |---|---|---|---|
 | `status` | enum | yes | `ACTIVE` \| `INACTIVE` |
-| `reason` | string | no | ≤ 500, logged only |
+| `reason` | string | no | ≤ 500, logged only (with the caller's `userId`) |
 
 **Processing flow**
-1. Validate. Resolve vendor (403).
-2. `findByIdAndVendorId` → `404 PRODUCT_NOT_FOUND`.
-3. Same status → return the current state without writing.
-4. Otherwise set `status`, `save` (`@Version`, retry once on conflict). Log `INFO` "Product status changed" with `productId`, `from`, `to`, `userId`.
+1. Validate. Resolve the caller from the gateway headers (`401 UNAUTHORIZED` without `X-User-Id`).
+2. **`products:moderate` forwarded → moderation rules** (`ProductModerationService`): `findById(productId)` with no store filter → `404 PRODUCT_NOT_FOUND` if unknown. Same status → no-op. Otherwise update (`@Version`). Log `INFO` "Product status moderated" with `productId`, `vendorId`, `from`, `to`, `moderatorUserId`, `reason`.
+3. **Else `store:manage` forwarded → owner rules**: resolve the caller's vendor (`403 VENDOR_NOT_ACTIVE` if not approved), `findByIdAndVendorId` → `404 PRODUCT_NOT_FOUND` when unknown or another store's product. Same status → no-op. Otherwise update (`@Version`, ownership re-checked inside the update). Log `INFO` "Product status changed" with `productId`, `from`, `to`, `userId`, `reason`.
+4. **Neither** → `403 FORBIDDEN` (the gateway normally rejects this first).
 5. Return `ManagedProductResponse`.
 
-> `INACTIVE` removes the product from search and detail immediately, and cart/order snapshots report `purchasable: false`. Existing orders are unaffected.
+> `INACTIVE` removes the product from search and detail immediately, and cart/order snapshots report `purchasable: false`. Existing orders are unaffected. Setting `ACTIVE` does not override a vendor suspension: the product stays hidden while `vendorActive = false`.
 
-**Success response** — `200 OK` — `ManagedProductResponse` with `"status": "INACTIVE"`.
+**Success response** — `200 OK` — `ManagedProductResponse` with the new `status`.
 
 **Error responses**
 
 | Status | Code | When |
 |---|---|---|
-| 400 | `VALIDATION_FAILED` | Missing/unknown `status` |
-| 401 / 403 | `UNAUTHORIZED` / `FORBIDDEN` | Auth / role |
-| 403 | `VENDOR_NOT_ACTIVE` | Vendor not `APPROVED` |
-| 404 | `PRODUCT_NOT_FOUND` | Unknown or not owned |
-| 503 / 504 | `DOWNSTREAM_UNAVAILABLE` / `DOWNSTREAM_TIMEOUT` | vendor-service (cache miss) |
+| 400 | `VALIDATION_FAILED` | Missing/unknown `status`, `productId` not a UUID |
+| 401 | `UNAUTHORIZED` / `TOKEN_EXPIRED` | Gateway: no, invalid or expired ID token. product-service: `UNAUTHORIZED` when the request has no `X-User-Id` |
+| 403 | `FORBIDDEN` | Gateway rule `product-status` (neither permission), or the same check in product-service |
+| 403 | `VENDOR_NOT_ACTIVE` | Owner branch: vendor not `APPROVED` |
+| 404 | `PRODUCT_NOT_FOUND` | Unknown product; owner branch also another store's product |
+| 503 / 504 | `DOWNSTREAM_UNAVAILABLE` / `DOWNSTREAM_TIMEOUT` | Owner branch: vendor-service (cache miss) |
 
 **curl example**
 
 ```bash
-curl -s -X PATCH http://localhost:8080/api/v1/vendor/products/6a5b4c3d-2e1f-4a0b-9c8d-7e6f5a4b3c2d/status \
+curl -s -X PATCH http://localhost:8080/api/products/6a5b4c3d-2e1f-4a0b-9c8d-7e6f5a4b3c2d/status \
   -H "Authorization: Bearer $VENDOR_TOKEN" \
   -H "Content-Type: application/json" \
   -d '{ "status": "ACTIVE" }'
+
+curl -s -X PATCH http://localhost:8080/api/products/2e7d9c1b-8a6f-4e3d-b5c2-9f0a1e2d3c4b/status \
+  -H "Authorization: Bearer $ADMIN_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{ "status": "INACTIVE", "reason": "Listing violates image guidelines" }'
 ```
 
 ---
 
-## Vendor — product images
+## Product images
 
-### 9. Upload product image
+Own store only (gateway rule `product-images`, `store:manage`). Handled by `ProductImageController` → `ProductImageService`. Another store's product → `404 PRODUCT_NOT_FOUND`, and nothing is written to GitHub.
+
+### 8. Upload product image
 
 | | |
 |---|---|
-| Method & path | `POST /api/v1/vendor/products/{productId}/images` |
-| Via gateway | `http://localhost:8080/api/v1/vendor/products/{productId}/images` |
+| Method & path | `POST /api/products/{productId}/images` |
+| Via gateway | `http://localhost:8080/api/products/{productId}/images` |
 | Access | 🏪 (own product) |
 | Idempotent | no (each call creates a new image) |
 
@@ -762,7 +743,7 @@ curl -s -X PATCH http://localhost:8080/api/v1/vendor/products/6a5b4c3d-2e1f-4a0b
 
 | Header | Required | Notes |
 |---|---|---|
-| `Authorization: Bearer <jwt>` | yes | |
+| `Authorization: Bearer <Firebase ID token>` | yes (client → gateway) | The gateway validates it and forwards `X-User-*` instead (see Conventions) |
 | `Content-Type: multipart/form-data; boundary=…` | yes | Set automatically by `curl -F` |
 | `X-Correlation-Id` | no | |
 
@@ -800,7 +781,7 @@ curl -s -X PATCH http://localhost:8080/api/v1/vendor/products/6a5b4c3d-2e1f-4a0b
 **GitHub request** sent by `GithubImageStorageClient`
 
 ```http
-PUT https://api.github.com/repos/shopmcp-dev/shopmcp-images/contents/products/7c9e6679-7425-40de-944b-e07fc1f90ae7/9f1c2d3e-4b5a-4c6d-8e7f-0a1b2c3d4e5f/b8e2c4a6-1d3f-4e5a-9b7c-2d4f6a8c0e1b.jpg
+PUT https://api.github.com/repos/koushikdama2003/shopmcp-images/contents/products/7c9e6679-7425-40de-944b-e07fc1f90ae7/9f1c2d3e-4b5a-4c6d-8e7f-0a1b2c3d4e5f/b8e2c4a6-1d3f-4e5a-9b7c-2d4f6a8c0e1b.jpg
 Authorization: Bearer github_pat_****            (never logged)
 Accept: application/vnd.github+json
 X-GitHub-Api-Version: 2022-11-28
@@ -824,10 +805,10 @@ Content-Type: application/json
     "path": "products/7c9e6679-7425-40de-944b-e07fc1f90ae7/9f1c2d3e-4b5a-4c6d-8e7f-0a1b2c3d4e5f/b8e2c4a6-1d3f-4e5a-9b7c-2d4f6a8c0e1b.jpg",
     "sha": "95b966ae1c166bd92f8ae7d1c313e738c731dfc3",
     "size": 284512,
-    "url": "https://api.github.com/repos/shopmcp-dev/shopmcp-images/contents/products/7c9e6679-7425-40de-944b-e07fc1f90ae7/9f1c2d3e-4b5a-4c6d-8e7f-0a1b2c3d4e5f/b8e2c4a6-1d3f-4e5a-9b7c-2d4f6a8c0e1b.jpg?ref=main",
-    "html_url": "https://github.com/shopmcp-dev/shopmcp-images/blob/main/products/7c9e6679-7425-40de-944b-e07fc1f90ae7/9f1c2d3e-4b5a-4c6d-8e7f-0a1b2c3d4e5f/b8e2c4a6-1d3f-4e5a-9b7c-2d4f6a8c0e1b.jpg",
-    "git_url": "https://api.github.com/repos/shopmcp-dev/shopmcp-images/git/blobs/95b966ae1c166bd92f8ae7d1c313e738c731dfc3",
-    "download_url": "https://raw.githubusercontent.com/shopmcp-dev/shopmcp-images/main/products/7c9e6679-7425-40de-944b-e07fc1f90ae7/9f1c2d3e-4b5a-4c6d-8e7f-0a1b2c3d4e5f/b8e2c4a6-1d3f-4e5a-9b7c-2d4f6a8c0e1b.jpg",
+    "url": "https://api.github.com/repos/koushikdama2003/shopmcp-images/contents/products/7c9e6679-7425-40de-944b-e07fc1f90ae7/9f1c2d3e-4b5a-4c6d-8e7f-0a1b2c3d4e5f/b8e2c4a6-1d3f-4e5a-9b7c-2d4f6a8c0e1b.jpg?ref=main",
+    "html_url": "https://github.com/koushikdama2003/shopmcp-images/blob/main/products/7c9e6679-7425-40de-944b-e07fc1f90ae7/9f1c2d3e-4b5a-4c6d-8e7f-0a1b2c3d4e5f/b8e2c4a6-1d3f-4e5a-9b7c-2d4f6a8c0e1b.jpg",
+    "git_url": "https://api.github.com/repos/koushikdama2003/shopmcp-images/git/blobs/95b966ae1c166bd92f8ae7d1c313e738c731dfc3",
+    "download_url": "https://raw.githubusercontent.com/koushikdama2003/shopmcp-images/main/products/7c9e6679-7425-40de-944b-e07fc1f90ae7/9f1c2d3e-4b5a-4c6d-8e7f-0a1b2c3d4e5f/b8e2c4a6-1d3f-4e5a-9b7c-2d4f6a8c0e1b.jpg",
     "type": "file"
   },
   "commit": {
@@ -866,12 +847,12 @@ Example GitHub `409` body:
 }
 ```
 
-**Success response** — `201 Created`, `Location: https://raw.githubusercontent.com/shopmcp-dev/shopmcp-images/main/products/7c9e…/9f1c…/b8e2c4a6-1d3f-4e5a-9b7c-2d4f6a8c0e1b.jpg` (there is no GET-image API, so `Location` points at the stored file)
+**Success response** — `201 Created`, `Location: https://raw.githubusercontent.com/koushikdama2003/shopmcp-images/main/products/7c9e…/9f1c…/b8e2c4a6-1d3f-4e5a-9b7c-2d4f6a8c0e1b.jpg` (there is no GET-image API, so `Location` points at the stored file)
 
 ```json
 {
   "id": "b8e2c4a6-1d3f-4e5a-9b7c-2d4f6a8c0e1b",
-  "url": "https://raw.githubusercontent.com/shopmcp-dev/shopmcp-images/main/products/7c9e6679-7425-40de-944b-e07fc1f90ae7/9f1c2d3e-4b5a-4c6d-8e7f-0a1b2c3d4e5f/b8e2c4a6-1d3f-4e5a-9b7c-2d4f6a8c0e1b.jpg",
+  "url": "https://raw.githubusercontent.com/koushikdama2003/shopmcp-images/main/products/7c9e6679-7425-40de-944b-e07fc1f90ae7/9f1c2d3e-4b5a-4c6d-8e7f-0a1b2c3d4e5f/b8e2c4a6-1d3f-4e5a-9b7c-2d4f6a8c0e1b.jpg",
   "contentType": "image/jpeg",
   "sizeBytes": 284512,
   "altText": "boAt Airdopes 141 in Bold Black",
@@ -887,7 +868,7 @@ Example GitHub `409` body:
 |---|---|---|
 | 400 | `INVALID_IMAGE` | Missing `file` part, empty file, not JPEG/PNG/WEBP by magic bytes |
 | 400 | `VALIDATION_FAILED` | `altText` > 255 chars, bad `productId` |
-| 401 / 403 | `UNAUTHORIZED` / `FORBIDDEN` | Auth / role |
+| 401 / 403 | `UNAUTHORIZED` / `FORBIDDEN` | No or bad ID token (gateway) or no `X-User-Id` (service) / gateway rule `product-images` (no `store:manage`) |
 | 403 | `VENDOR_NOT_ACTIVE` | Vendor not `APPROVED` |
 | 404 | `PRODUCT_NOT_FOUND` | Unknown or not owned |
 | 409 | `IMAGE_LIMIT_REACHED` | Product already has 8 images |
@@ -898,13 +879,13 @@ Example GitHub `409` body:
 **curl example**
 
 ```bash
-curl -s -X POST http://localhost:8080/api/v1/vendor/products/9f1c2d3e-4b5a-4c6d-8e7f-0a1b2c3d4e5f/images \
+curl -s -X POST http://localhost:8080/api/products/9f1c2d3e-4b5a-4c6d-8e7f-0a1b2c3d4e5f/images \
   -H "Authorization: Bearer $VENDOR_TOKEN" \
   -F "file=@./airdopes-141-black.jpg;type=image/jpeg" \
   -F "altText=boAt Airdopes 141 in Bold Black"
 ```
 
-> **Gateway note:** the gateway must allow request bodies of at least ~3 MB on `/api/v1/vendor/products/*/images` (multipart overhead on top of 2 MB).
+> **Gateway note:** the gateway must allow request bodies of at least ~3 MB on `/api/products/*/images` (multipart overhead on top of 2 MB).
 
 #### GitHub storage: limitations and security
 
@@ -915,16 +896,16 @@ curl -s -X POST http://localhost:8080/api/v1/vendor/products/9f1c2d3e-4b5a-4c6d-
 | Public repo | Raw URLs must work without auth, so **every uploaded image is public**, and history keeps deleted files forever (deleting removes it from the branch, not from git history) |
 | Commit serialization | Every upload/delete is a commit on one branch. Parallel commits race for the branch head → `409`/`422`. We retry once. Heavy parallel uploads will still see some `502`s |
 | Repo size | GitHub recommends repos under ~1 GB. 2 MB × 8 images × N products grows fast |
-| Token scope | Fine-grained PAT, **one repository**, permission **Contents: Read and write** only, with an expiry date. Store in `GITHUB_TOKEN` env/secret. Never commit it |
-| Token hygiene | Never logged (WebClient logging filters out the `Authorization` header, request bodies are not logged), never echoed in Problem Details, never sent to any host other than `api.github.com` (dedicated non-load-balanced WebClient) |
+| Token scope | Fine-grained PAT, **one repository**, permission **Contents: Read and write** only, with an expiry date. Set in `shopmcp.github.token` in `application.yml` (override: `SHOPMCP_GITHUB_TOKEN`); never put the value in docs, logs or a public repository |
+| Token hygiene | Never logged (WebClient logging filters out the `Authorization` header, request bodies are not logged), never echoed in Problem Details, never sent to any host other than `api.github.com` (dedicated WebClient without the internal header filter) |
 | Content safety | Only magic-byte-verified images are uploaded. The file name is our own UUID, never the client's file name (no path traversal) |
 
-### 10. Delete product image
+### 9. Delete product image
 
 | | |
 |---|---|
-| Method & path | `DELETE /api/v1/vendor/products/{productId}/images/{imageId}` |
-| Via gateway | `http://localhost:8080/api/v1/vendor/products/{productId}/images/{imageId}` |
+| Method & path | `DELETE /api/products/{productId}/images/{imageId}` |
+| Via gateway | `http://localhost:8080/api/products/{productId}/images/{imageId}` |
 | Access | 🏪 (own product; image must belong to that product) |
 | Idempotent | effectively yes. A repeat call returns `404 IMAGE_NOT_FOUND` with no side effects |
 
@@ -954,7 +935,7 @@ curl -s -X POST http://localhost:8080/api/v1/vendor/products/9f1c2d3e-4b5a-4c6d-
 **GitHub request**
 
 ```http
-DELETE https://api.github.com/repos/shopmcp-dev/shopmcp-images/contents/products/7c9e6679-7425-40de-944b-e07fc1f90ae7/9f1c2d3e-4b5a-4c6d-8e7f-0a1b2c3d4e5f/b8e2c4a6-1d3f-4e5a-9b7c-2d4f6a8c0e1b.jpg
+DELETE https://api.github.com/repos/koushikdama2003/shopmcp-images/contents/products/7c9e6679-7425-40de-944b-e07fc1f90ae7/9f1c2d3e-4b5a-4c6d-8e7f-0a1b2c3d4e5f/b8e2c4a6-1d3f-4e5a-9b7c-2d4f6a8c0e1b.jpg
 Authorization: Bearer github_pat_****
 Accept: application/vnd.github+json
 X-GitHub-Api-Version: 2022-11-28
@@ -986,7 +967,7 @@ X-GitHub-Api-Version: 2022-11-28
 | Status | Code | When |
 |---|---|---|
 | 400 | `VALIDATION_FAILED` | Bad UUIDs |
-| 401 / 403 | `UNAUTHORIZED` / `FORBIDDEN` | Auth / role |
+| 401 / 403 | `UNAUTHORIZED` / `FORBIDDEN` | No or bad ID token (gateway) or no `X-User-Id` (service) / gateway rule `product-images` (no `store:manage`) |
 | 403 | `VENDOR_NOT_ACTIVE` | Vendor not `APPROVED` |
 | 404 | `PRODUCT_NOT_FOUND` | Product unknown or not owned |
 | 404 | `IMAGE_NOT_FOUND` | Image unknown or belongs to another product |
@@ -997,16 +978,16 @@ X-GitHub-Api-Version: 2022-11-28
 
 ```bash
 curl -s -X DELETE \
-  http://localhost:8080/api/v1/vendor/products/9f1c2d3e-4b5a-4c6d-8e7f-0a1b2c3d4e5f/images/b8e2c4a6-1d3f-4e5a-9b7c-2d4f6a8c0e1b \
+  http://localhost:8080/api/products/9f1c2d3e-4b5a-4c6d-8e7f-0a1b2c3d4e5f/images/b8e2c4a6-1d3f-4e5a-9b7c-2d4f6a8c0e1b \
   -H "Authorization: Bearer $VENDOR_TOKEN" -o /dev/null -w "%{http_code}\n"
 ```
 
-### 11. Set primary image
+### 10. Set primary image
 
 | | |
 |---|---|
-| Method & path | `PATCH /api/v1/vendor/products/{productId}/images/{imageId}/primary` |
-| Via gateway | `http://localhost:8080/api/v1/vendor/products/{productId}/images/{imageId}/primary` |
+| Method & path | `PATCH /api/products/{productId}/images/{imageId}/primary` |
+| Via gateway | `http://localhost:8080/api/products/{productId}/images/{imageId}/primary` |
 | Access | 🏪 (own product; image belongs to it) |
 | Idempotent | yes |
 
@@ -1032,7 +1013,7 @@ curl -s -X DELETE \
 ```json
 {
   "id": "c9f3d5b7-2e4a-4f6b-8c8d-3e5a7b9d1f2c",
-  "url": "https://raw.githubusercontent.com/shopmcp-dev/shopmcp-images/main/products/7c9e6679-7425-40de-944b-e07fc1f90ae7/9f1c2d3e-4b5a-4c6d-8e7f-0a1b2c3d4e5f/c9f3d5b7-2e4a-4f6b-8c8d-3e5a7b9d1f2c.webp",
+  "url": "https://raw.githubusercontent.com/koushikdama2003/shopmcp-images/main/products/7c9e6679-7425-40de-944b-e07fc1f90ae7/9f1c2d3e-4b5a-4c6d-8e7f-0a1b2c3d4e5f/c9f3d5b7-2e4a-4f6b-8c8d-3e5a7b9d1f2c.webp",
   "contentType": "image/webp",
   "sizeBytes": 156230,
   "primary": true,
@@ -1046,7 +1027,7 @@ curl -s -X DELETE \
 | Status | Code | When |
 |---|---|---|
 | 400 | `VALIDATION_FAILED` | Bad UUIDs |
-| 401 / 403 | `UNAUTHORIZED` / `FORBIDDEN` | Auth / role |
+| 401 / 403 | `UNAUTHORIZED` / `FORBIDDEN` | No or bad ID token (gateway) or no `X-User-Id` (service) / gateway rule `product-images` (no `store:manage`) |
 | 403 | `VENDOR_NOT_ACTIVE` | Vendor not `APPROVED` |
 | 404 | `PRODUCT_NOT_FOUND` | Product unknown or not owned |
 | 404 | `IMAGE_NOT_FOUND` | Image not on this product |
@@ -1056,21 +1037,21 @@ curl -s -X DELETE \
 
 ```bash
 curl -s -X PATCH \
-  http://localhost:8080/api/v1/vendor/products/9f1c2d3e-4b5a-4c6d-8e7f-0a1b2c3d4e5f/images/c9f3d5b7-2e4a-4f6b-8c8d-3e5a7b9d1f2c/primary \
+  http://localhost:8080/api/products/9f1c2d3e-4b5a-4c6d-8e7f-0a1b2c3d4e5f/images/c9f3d5b7-2e4a-4f6b-8c8d-3e5a7b9d1f2c/primary \
   -H "Authorization: Bearer $VENDOR_TOKEN"
 ```
 
 ---
 
-## Admin — categories
+## Management — categories
 
-### 12. Create category
+### 11. Create category
 
 | | |
 |---|---|
-| Method & path | `POST /api/v1/admin/categories` |
-| Via gateway | `http://localhost:8080/api/v1/admin/categories` |
-| Access | 🔑 `categories:manage` (ADMIN or any role holding it) |
+| Method & path | `POST /api/categories` |
+| Via gateway | `http://localhost:8080/api/categories` |
+| Access | 🔑 `categories:manage`, gateway rule `categories-manage` |
 | Idempotent | no (a retry returns `409 CATEGORY_ALREADY_EXISTS`) |
 
 **Request headers** — `Authorization` (required), `Content-Type: application/json`, `X-Correlation-Id`.
@@ -1106,7 +1087,7 @@ curl -s -X PATCH \
 4. Insert. A `DuplicateKeyException` on `uk_categories_slug` (race) → `409 CATEGORY_ALREADY_EXISTS`.
 5. Return `201`.
 
-**Success response** — `201 Created`, `Location: /api/v1/categories/0e4d6b8a-5c3f-4a1e-b2d9-8f7a6c5e4d31`
+**Success response** — `201 Created`, `Location: /api/categories/0e4d6b8a-5c3f-4a1e-b2d9-8f7a6c5e4d31`
 
 ```json
 {
@@ -1129,7 +1110,7 @@ curl -s -X PATCH \
 |---|---|---|
 | 400 | `VALIDATION_FAILED` | Field rules |
 | 400 | `CATEGORY_DEPTH_EXCEEDED` | Parent is itself a child (would create level 3) |
-| 401 / 403 | `UNAUTHORIZED` / `FORBIDDEN` | Auth / caller lacks `categories:manage` |
+| 401 / 403 | `UNAUTHORIZED` / `FORBIDDEN` | No or bad ID token (gateway) or no `X-User-Id` (service) / gateway rule `categories-manage` (no `categories:manage`) |
 | 404 | `CATEGORY_NOT_FOUND` | `parentId` unknown |
 | 409 | `CATEGORY_ALREADY_EXISTS` | Slug taken |
 | 409 | `CATEGORY_NOT_EMPTY` | Parent already holds products |
@@ -1137,19 +1118,19 @@ curl -s -X PATCH \
 **curl example**
 
 ```bash
-curl -s -X POST http://localhost:8080/api/v1/admin/categories \
+curl -s -X POST http://localhost:8080/api/categories \
   -H "Authorization: Bearer $ADMIN_TOKEN" \
   -H "Content-Type: application/json" \
   -d '{ "name": "Smart Speakers", "parentId": "5b0e6c1a-2f4d-4a8e-9c3b-1d2e3f4a5b60", "displayOrder": 3 }'
 ```
 
-### 13. Update category
+### 12. Update category
 
 | | |
 |---|---|
-| Method & path | `PUT /api/v1/admin/categories/{categoryId}` |
-| Via gateway | `http://localhost:8080/api/v1/admin/categories/{categoryId}` |
-| Access | 🔑 `categories:manage` (ADMIN or any role holding it) |
+| Method & path | `PUT /api/categories/{categoryId}` |
+| Via gateway | `http://localhost:8080/api/categories/{categoryId}` |
+| Access | 🔑 `categories:manage`, gateway rule `categories-manage` |
 | Idempotent | yes |
 
 **Request headers** — `Authorization` (required), `Content-Type: application/json`, `X-Correlation-Id`.
@@ -1196,7 +1177,7 @@ curl -s -X POST http://localhost:8080/api/v1/admin/categories \
 |---|---|---|
 | 400 | `VALIDATION_FAILED` | Field rules |
 | 400 | `CATEGORY_DEPTH_EXCEEDED` | Self-parent, parent is a child, or category with children moved under a parent |
-| 401 / 403 | `UNAUTHORIZED` / `FORBIDDEN` | Auth / caller lacks `categories:manage` |
+| 401 / 403 | `UNAUTHORIZED` / `FORBIDDEN` | No or bad ID token (gateway) or no `X-User-Id` (service) / gateway rule `categories-manage` (no `categories:manage`) |
 | 404 | `CATEGORY_NOT_FOUND` | Category or new parent unknown |
 | 409 | `CATEGORY_ALREADY_EXISTS` | Slug used by another category |
 | 409 | `CATEGORY_NOT_EMPTY` | New parent holds products |
@@ -1204,20 +1185,20 @@ curl -s -X POST http://localhost:8080/api/v1/admin/categories \
 **curl example**
 
 ```bash
-curl -s -X PUT http://localhost:8080/api/v1/admin/categories/8d3f2a71-6c4b-4e19-a2d5-7f0b9c1e3a42 \
+curl -s -X PUT http://localhost:8080/api/categories/8d3f2a71-6c4b-4e19-a2d5-7f0b9c1e3a42 \
   -H "Authorization: Bearer $ADMIN_TOKEN" \
   -H "Content-Type: application/json" \
   -d '{ "name": "Audio & Headphones", "slug": "audio", "parentId": "5b0e6c1a-2f4d-4a8e-9c3b-1d2e3f4a5b60",
         "displayOrder": 1, "active": true }'
 ```
 
-### 14. Delete category
+### 13. Delete category
 
 | | |
 |---|---|
-| Method & path | `DELETE /api/v1/admin/categories/{categoryId}` |
-| Via gateway | `http://localhost:8080/api/v1/admin/categories/{categoryId}` |
-| Access | 🔑 `categories:manage` (ADMIN or any role holding it) |
+| Method & path | `DELETE /api/categories/{categoryId}` |
+| Via gateway | `http://localhost:8080/api/categories/{categoryId}` |
+| Access | 🔑 `categories:manage`, gateway rule `categories-manage` |
 | Idempotent | effectively yes (second call → `404`) |
 
 **Request headers** — `Authorization` (required), `X-Correlation-Id`.
@@ -1242,170 +1223,39 @@ curl -s -X PUT http://localhost:8080/api/v1/admin/categories/8d3f2a71-6c4b-4e19-
 
 | Status | Code | When |
 |---|---|---|
-| 401 / 403 | `UNAUTHORIZED` / `FORBIDDEN` | Auth / caller lacks `categories:manage` |
+| 401 / 403 | `UNAUTHORIZED` / `FORBIDDEN` | No or bad ID token (gateway) or no `X-User-Id` (service) / gateway rule `categories-manage` (no `categories:manage`) |
 | 404 | `CATEGORY_NOT_FOUND` | Unknown |
 | 409 | `CATEGORY_NOT_EMPTY` | Has child categories or products |
 
 **curl example**
 
 ```bash
-curl -s -X DELETE http://localhost:8080/api/v1/admin/categories/0e4d6b8a-5c3f-4a1e-b2d9-8f7a6c5e4d31 \
+curl -s -X DELETE http://localhost:8080/api/categories/0e4d6b8a-5c3f-4a1e-b2d9-8f7a6c5e4d31 \
   -H "Authorization: Bearer $ADMIN_TOKEN" -o /dev/null -w "%{http_code}\n"
 ```
 
 ---
 
-## Admin — products
+## Internal — not routed by gateway, not in OpenAPI
 
-### 15. Search all products
+The gateway returns `404` for `/internal/**`. Calls go service-to-service straight to `http://localhost:8083` (the callers' `shopmcp.services.product-service`). No token of any kind is needed: `/internal/**` is protected by the network. product-service binds `server.address: 127.0.0.1`, so only processes on the same machine (the gateway and the other services) can reach it; in a container or Kubernetes deployment it runs with `SERVER_ADDRESS=0.0.0.0` inside the private network and only the gateway is exposed. Callers forward `X-Correlation-Id`, and `X-User-Id` only when they are serving a real gateway user.
 
-| | |
-|---|---|
-| Method & path | `GET /api/v1/admin/products` |
-| Via gateway | `http://localhost:8080/api/v1/admin/products` |
-| Access | 🔑 `products:read` (ADMIN or any role holding it); any status, any vendor, hidden products included |
-| Idempotent | yes |
-
-**Request headers** — `Authorization` (required), `X-Correlation-Id`.
-
-**Path / query parameters**
-
-| Name | Type | Required | Default | Validation |
-|---|---|---|---|---|
-| `q` | string | no | — | 2–100. Matches name (contains), brand (prefix) or SKU (prefix) |
-| `status` | enum | no | all | `ACTIVE` \| `INACTIVE` |
-| `vendorId` | UUID | no | — | `@UUID` |
-| `categoryId` | UUID | no | — | Parent id includes children |
-| `page` | int | no | `0` | `≥ 0` |
-| `size` | int | no | `20` | 1–100 |
-| `sort` | string | no | `createdAt,desc` | `createdAt`, `updatedAt`, `name`, `price` |
-
-**Request body** — none.
-
-**Processing flow**
-1. Validate. Resolve the category subtree if `categoryId` is set.
-2. `ProductFilter(q, categoryIds, vendorId, statuses, vendorActive = any)`, search + count.
-3. Enrich with primary images, category names, and store names (vendor batch, degraded on failure). No inventory call.
-
-**Success response** — `200 OK`
-
-```json
-{
-  "content": [
-    {
-      "id": "4d3c2b1a-0f9e-4d8c-a7b6-5e4f3d2c1b0a",
-      "vendorId": "1b4e28ba-2fa1-41d2-883f-0016d3cca427",
-      "vendor": { "id": "1b4e28ba-2fa1-41d2-883f-0016d3cca427", "storeName": "Sneaker Street" },
-      "sku": "SS-CMP-NORTH-9",
-      "name": "Campus North Plus Running Shoes",
-      "slug": "campus-north-plus-running-shoes-4d3c2b",
-      "brand": "Campus",
-      "price": 1149.00,
-      "mrp": 1999.00,
-      "currency": "INR",
-      "status": "ACTIVE",
-      "vendorActive": false,
-      "category": { "id": "f7a1c3e5-9b2d-4c8f-a6e4-0d1b3c5e7f29", "name": "Men's Footwear", "slug": "mens-footwear" },
-      "createdAt": "2026-10-09T12:00:00.000Z",
-      "updatedAt": "2026-10-14T08:30:00.000Z"
-    }
-  ],
-  "page": 0, "size": 20, "totalElements": 1, "totalPages": 1, "first": true, "last": true
-}
-```
-
-**Error responses**
-
-| Status | Code | When |
-|---|---|---|
-| 400 | `VALIDATION_FAILED` | Bad criteria |
-| 401 / 403 | `UNAUTHORIZED` / `FORBIDDEN` | Auth / caller lacks `products:read` |
-
-**curl example**
-
-```bash
-curl -s "http://localhost:8080/api/v1/admin/products?vendorId=1b4e28ba-2fa1-41d2-883f-0016d3cca427&status=ACTIVE" \
-  -H "Authorization: Bearer $ADMIN_TOKEN"
-```
-
-### 16. Change any product's status
+### 14. Product batch snapshot
 
 | | |
 |---|---|
-| Method & path | `PATCH /api/v1/admin/products/{productId}/status` |
-| Via gateway | `http://localhost:8080/api/v1/admin/products/{productId}/status` |
-| Access | 🔑 `products:moderate` (ADMIN or any role holding it) |
-| Idempotent | yes |
-
-**Request headers** — `Authorization` (required), `Content-Type: application/json`, `X-Correlation-Id`.
-
-**Path / query parameters**
-
-| Name | Type | Required | Default | Validation |
-|---|---|---|---|---|
-| `productId` | path, UUID | yes | — | `@UUID` |
-
-**Request body**
-
-```json
-{ "status": "INACTIVE", "reason": "Listing violates image guidelines" }
-```
-
-| Field | Type | Required | Rules |
-|---|---|---|---|
-| `status` | enum | yes | `ACTIVE` \| `INACTIVE` |
-| `reason` | string | no | ≤ 500. Logged at `INFO` with the caller's `userId` |
-
-**Processing flow**
-1. Validate. `findById(productId)` (no vendor filter) → `404 PRODUCT_NOT_FOUND`.
-2. Same status → no-op. Otherwise update (`@Version`, retry once).
-3. Log `INFO` "Admin changed product status" with `productId`, `vendorId`, `from`, `to`, `adminUserId`, `reason`.
-4. Return `ManagedProductResponse`.
-
-> Setting `ACTIVE` does not override a vendor suspension: the product stays hidden while `vendorActive = false`.
-
-**Success response** — `200 OK` — `ManagedProductResponse`.
-
-**Error responses**
-
-| Status | Code | When |
-|---|---|---|
-| 400 | `VALIDATION_FAILED` | Missing/unknown status |
-| 401 / 403 | `UNAUTHORIZED` / `FORBIDDEN` | Auth / caller lacks `products:moderate` |
-| 404 | `PRODUCT_NOT_FOUND` | Unknown product |
-
-**curl example**
-
-```bash
-curl -s -X PATCH http://localhost:8080/api/v1/admin/products/2e7d9c1b-8a6f-4e3d-b5c2-9f0a1e2d3c4b/status \
-  -H "Authorization: Bearer $ADMIN_TOKEN" \
-  -H "Content-Type: application/json" \
-  -d '{ "status": "INACTIVE", "reason": "Listing violates image guidelines" }'
-```
-
----
-
-## Internal — not routed by gateway
-
-The gateway returns `404` for `/internal/**`. Calls go service-to-service through `lb://product-service` with `X-Internal-Token`. A missing or wrong token → `401 INVALID_INTERNAL_TOKEN` (constant-time comparison in `InternalTokenFilter`). No JWT is needed.
-
-### 17. Product batch snapshot
-
-| | |
-|---|---|
-| Method & path | `POST /internal/v1/products/batch` |
-| Via gateway | — (**Internal — not routed by gateway**). Direct: `http://localhost:8083/internal/v1/products/batch` |
-| Access | Internal (`X-Internal-Token`). Callers: cart-service, order-service |
+| Method & path | `POST /internal/products/batch` |
+| Via gateway | — (**Internal — not routed by gateway**). Direct: `http://localhost:8083/internal/products/batch` |
+| Access | Internal (network only, no token). Callers: cart-service, order-service |
 | Idempotent | yes (read-only; safe to retry) |
 
 **Request headers**
 
 | Header | Required | Notes |
 |---|---|---|
-| `X-Internal-Token` | yes | Shared secret |
 | `Content-Type: application/json` | yes | |
 | `X-Correlation-Id` | yes (propagated) | |
-| `X-User-Id` | no | Audit/logging only |
+| `X-User-Id` | no | Forwarded by the caller when it serves a gateway user; logging only, not checked |
 
 **Path / query parameters** — none.
 
@@ -1427,7 +1277,7 @@ The gateway returns `404` for `/internal/**`. Calls go service-to-service throug
 | `productIds` | array of UUID | yes | 1–100 items, each a UUID. Duplicates are de-duplicated |
 
 **Processing flow**
-1. `InternalTokenFilter` checks the token. Validate the body.
+1. Validate the body (no token check).
 2. `findAllByIdIn(distinctIds)`: **no status filter**. Callers need inactive products too, so they can say "no longer available".
 3. `findPrimaryByProductIdIn(foundIds)` for `primaryImageUrl`.
 4. Map with `purchasable = status == ACTIVE && vendorActive`. Unknown ids are **omitted**. The output follows the request order.
@@ -1445,7 +1295,7 @@ The gateway returns `404` for `/internal/**`. Calls go service-to-service throug
     "currency": "INR",
     "status": "ACTIVE",
     "purchasable": true,
-    "primaryImageUrl": "https://raw.githubusercontent.com/shopmcp-dev/shopmcp-images/main/products/7c9e6679-7425-40de-944b-e07fc1f90ae7/9f1c2d3e-4b5a-4c6d-8e7f-0a1b2c3d4e5f/b8e2c4a6-1d3f-4e5a-9b7c-2d4f6a8c0e1b.jpg"
+    "primaryImageUrl": "https://raw.githubusercontent.com/koushikdama2003/shopmcp-images/main/products/7c9e6679-7425-40de-944b-e07fc1f90ae7/9f1c2d3e-4b5a-4c6d-8e7f-0a1b2c3d4e5f/b8e2c4a6-1d3f-4e5a-9b7c-2d4f6a8c0e1b.jpg"
   },
   {
     "id": "6a5b4c3d-2e1f-4a0b-9c8d-7e6f5a4b3c2d",
@@ -1477,28 +1327,26 @@ The gateway returns `404` for `/internal/**`. Calls go service-to-service throug
 | Status | Code | When |
 |---|---|---|
 | 400 | `VALIDATION_FAILED` | Empty list, > 100 ids, non-UUID |
-| 401 | `INVALID_INTERNAL_TOKEN` | Missing/wrong `X-Internal-Token` |
 
 **curl example**
 
 ```bash
-curl -s -X POST http://localhost:8083/internal/v1/products/batch \
-  -H "X-Internal-Token: change-me-local-only" \
+curl -s -X POST http://localhost:8083/internal/products/batch \
   -H "X-Correlation-Id: 6d0b6c9a-1f2e-4b3c-8d4e-5f6a7b8c9d0e" \
   -H "Content-Type: application/json" \
   -d '{ "productIds": ["9f1c2d3e-4b5a-4c6d-8e7f-0a1b2c3d4e5f", "6a5b4c3d-2e1f-4a0b-9c8d-7e6f5a4b3c2d"] }'
 ```
 
-### 18. Update vendor visibility
+### 15. Update vendor visibility
 
 | | |
 |---|---|
-| Method & path | `PATCH /internal/v1/products/by-vendor/{vendorId}/visibility` |
-| Via gateway | — (**Internal — not routed by gateway**). Direct: `http://localhost:8083/internal/v1/products/by-vendor/{vendorId}/visibility` |
-| Access | Internal (`X-Internal-Token`). Caller: vendor-service on suspend / reactivate |
+| Method & path | `PATCH /internal/products/by-vendor/{vendorId}/visibility` |
+| Via gateway | — (**Internal — not routed by gateway**). Direct: `http://localhost:8083/internal/products/by-vendor/{vendorId}/visibility` |
+| Access | Internal (network only, no token). Caller: vendor-service on suspend / reactivate |
 | Idempotent | yes (sets an absolute value; a repeat call returns `updatedCount: 0`) |
 
-**Request headers** — `X-Internal-Token` (required), `Content-Type: application/json`, `X-Correlation-Id`, `X-User-Id` (the admin who suspended, audit only).
+**Request headers** — `Content-Type: application/json`, `X-Correlation-Id`, `X-User-Id` (the admin who suspended, forwarded by vendor-service; logging only).
 
 **Path / query parameters**
 
@@ -1517,7 +1365,7 @@ curl -s -X POST http://localhost:8083/internal/v1/products/batch \
 | `vendorActive` | boolean | yes | `false` = hide all of the vendor's products, `true` = show them again |
 
 **Processing flow**
-1. Token check, validation.
+1. Validation (no token check).
 2. One statement (`ProductRepository.updateVendorActive`):
    ```sql
    UPDATE products
@@ -1542,13 +1390,11 @@ curl -s -X POST http://localhost:8083/internal/v1/products/batch \
 | Status | Code | When |
 |---|---|---|
 | 400 | `VALIDATION_FAILED` | Missing `vendorActive`, bad UUID |
-| 401 | `INVALID_INTERNAL_TOKEN` | Missing/wrong token |
 
 **curl example**
 
 ```bash
-curl -s -X PATCH http://localhost:8083/internal/v1/products/by-vendor/1b4e28ba-2fa1-41d2-883f-0016d3cca427/visibility \
-  -H "X-Internal-Token: change-me-local-only" \
+curl -s -X PATCH http://localhost:8083/internal/products/by-vendor/1b4e28ba-2fa1-41d2-883f-0016d3cca427/visibility \
   -H "Content-Type: application/json" \
   -d '{ "vendorActive": false }'
 ```

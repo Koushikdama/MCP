@@ -1,40 +1,45 @@
 # 05.3 — Vendor Service: API Endpoints
 
-Legend: 🌐 public · 👤 USER (any signed‑in user) · 🏪 VENDOR · 🔑 `perm` = requires that permission (ADMIN or any role holding it) · **(own)** = ownership enforced.
+Legend: 🌐 public · 👤 USER (any signed‑in user) · 🏪 VENDOR · 🔑 `perm` = the gateway requires that permission · **(own)** = ownership enforced by the service.
 
-> **Admin access is permission-based.** Admin endpoints check a permission with `@PreAuthorize("hasAuthority('<permission>')")`, never a role name. System `ADMIN` holds every permission; custom roles (e.g. `VENDOR_MANAGER`) hold a subset. See [07-roles-and-permissions.md](../01-cross-cutting/07-roles-and-permissions.md) (catalog §3, enforcement §7.2).
+> **Access is decided at the API gateway.** Every `/api/**` call goes through the gateway rule table (`shopmcp.gateway.access` in api-gateway `application.yml`). The rule id for each endpoint is listed below. The gateway validates the Firebase ID token, strips any client-sent `X-User-*` headers and, for authenticated requests, sets `X-User-Id`, `X-User-Email`, `X-User-Name`, `X-User-Roles` and `X-User-Permissions` (the caller's effective permissions, comma‑joined). vendor-service validates no token and trusts these headers. vendor-service has **no** role or permission guards of its own. It only scopes data: the caller's own vendor row for `/me`, and the wider directory view when `vendors:read` is forwarded. See [07-roles-and-permissions.md](../01-cross-cutting/07-roles-and-permissions.md).
 All errors use RFC 9457 Problem Details (see [01-api-conventions.md §4.2](../01-cross-cutting/01-api-conventions.md#42-error-response--rfc-9457-problem-details)). Fields that are `null` are omitted from responses.
 
 ## Summary
 
-| # | Method | Path | Access | Description |
-|---|---|---|---|---|
-| 1 | GET | `/api/v1/vendors` | 🌐 | List approved stores (search by store name) |
-| 2 | GET | `/api/v1/vendors/{vendorId}` | 🌐 | Public store page (approved only) |
-| 3 | POST | `/api/v1/vendors/apply` | 👤 | Apply (or re‑apply after rejection) to become a vendor |
-| 4 | GET | `/api/v1/vendors/me` | 👤 (own) | My vendor application / store profile |
-| 5 | PUT | `/api/v1/vendors/me` | 🏪 (own, `APPROVED` only) | Update my store profile |
-| 6 | GET | `/api/v1/admin/vendors` | 🔑 `vendors:read` | List all vendors (status filter, search, sort) |
-| 7 | GET | `/api/v1/admin/vendors/{vendorId}` | 🔑 `vendors:read` | Vendor detail with status history |
-| 8 | POST | `/api/v1/admin/vendors/{vendorId}/approve` | 🔑 `vendors:manage` | Approve a pending application (grants `VENDOR`) |
-| 9 | POST | `/api/v1/admin/vendors/{vendorId}/reject` | 🔑 `vendors:manage` | Reject a pending application |
-| 10 | POST | `/api/v1/admin/vendors/{vendorId}/suspend` | 🔑 `vendors:manage` | Suspend an approved vendor (hides products) |
-| 11 | POST | `/api/v1/admin/vendors/{vendorId}/reactivate` | 🔑 `vendors:manage` | Reactivate a suspended vendor (shows products) |
-| 12 | GET | `/internal/v1/vendors/by-user/{userId}` | Internal | Vendor of a user (any status) |
-| 13 | POST | `/internal/v1/vendors/batch` | Internal | Vendors by ids (max 100) |
+| # | Method | Path | Gateway rule | Access | Description |
+|---|---|---|---|---|---|
+| 1 | GET | `/api/vendors` | `catalog-public` | 🌐, wider with `vendors:read` | List stores. Public: approved only. With `vendors:read`: every status, `status` filter, `sort`, private fields |
+| 2 | GET | `/api/vendors/{vendorId}` | `catalog-public` | 🌐, wider with `vendors:read` | Store page. Public: approved only. With `vendors:read`: any status, private fields, status history |
+| 3 | POST | `/api/vendors/apply` | `vendor-apply` | 🔑 `vendors:apply:own` | Apply (or re‑apply after rejection) to become a vendor |
+| 4 | GET | `/api/vendors/me` | `vendor-application-read` | 🔑 `vendors:apply:own` (own) | My vendor application / store profile |
+| 5 | PUT | `/api/vendors/me` | `vendor-store-update` | 🔑 `store:manage` (own, `APPROVED` only) | Update my store profile |
+| 6 | POST | `/api/vendors/{vendorId}/approve` | `vendors-manage` | 🔑 `vendors:manage` | Approve a pending application (grants `VENDOR`) |
+| 7 | POST | `/api/vendors/{vendorId}/reject` | `vendors-manage` | 🔑 `vendors:manage` | Reject a pending application |
+| 8 | POST | `/api/vendors/{vendorId}/suspend` | `vendors-manage` | 🔑 `vendors:manage` | Suspend an approved vendor (hides products) |
+| 9 | POST | `/api/vendors/{vendorId}/reactivate` | `vendors-manage` | 🔑 `vendors:manage` | Reactivate a suspended vendor (shows products) |
+| 10 | GET | `/internal/vendors/by-user/{userId}` | not routed | Internal | Vendor of a user (any status) |
+| 11 | POST | `/internal/vendors/batch` | not routed | Internal | Vendors by ids (max 100) |
 
 ### Security configuration notes
 
 ```java
-.authorizeExchange(ex -> ex
-    .pathMatchers("/internal/**").permitAll()                              // InternalTokenFilter guards it
-    .pathMatchers("/actuator/health/**", "/v3/api-docs/**", "/swagger-ui/**").permitAll()
-    .pathMatchers(HttpMethod.GET, "/api/v1/vendors/me").authenticated()    // MUST come before the public GET rule
-    .pathMatchers(HttpMethod.GET, "/api/v1/vendors", "/api/v1/vendors/*").permitAll()
-    .pathMatchers("/api/v1/admin/**").authenticated()                      // fine-grained check: @PreAuthorize hasAuthority per method
-    .anyExchange().authenticated())
+.authorizeExchange(exchange -> exchange.anyExchange().permitAll())
 ```
-> Order matters: `/api/v1/vendors/*` would otherwise match `/api/v1/vendors/me` and make it public. `PUT /vendors/me` additionally carries `@PreAuthorize("hasRole('VENDOR')")`. `AdminVendorController` carries a **per-method** `@PreAuthorize`: `hasAuthority('vendors:read')` on `list` / `getById`, `hasAuthority('vendors:manage')` on `approve` / `reject` / `suspend` / `reactivate`. The `/api/v1/admin/**` path rule only requires authentication; the gateway already rejects tokens with neither `ROLE_ADMIN` nor any catalog permission, and the method annotation is the source of truth ([07 §7.2](../01-cross-cutting/07-roles-and-permissions.md#72-enforcement-points)). `@EnableReactiveMethodSecurity` must be on.
+> `SecurityConfig` permits every exchange and there is no method security. `GatewayUserFilter` builds the `CurrentUser` from the gateway headers when `X-User-Id` is present, so `CurrentUserResolver.currentUser()` returns the caller or fails with `401 UNAUTHORIZED` on endpoints that need an identity (#3–#9). `GatewayUserFilter` also puts `X-User-Permissions` into the reactive context (`GatewayPermissions`) on every request, **even without `X-User-Id`**; `CurrentUserResolver.hasPermission(Permission.VENDORS_READ)` reads it. `/internal/**` needs no token: the service binds `server.address: 127.0.0.1`, so only the gateway and the other services on the same machine (or, in a container deployment, the private network) can reach it. Literal paths win over the `{vendorId}` template, so `GET /api/vendors/me` and `POST /api/vendors/apply` never reach #2 or #6–#9.
+
+### Headers vendor-service receives from the gateway
+
+The tables below list what the **client** sends to the gateway. vendor-service itself sees these headers, set by the gateway for authenticated requests (absent for anonymous ones):
+
+| Header | Value |
+|---|---|
+| `X-User-Id` | Token `sub` (the user id) |
+| `X-User-Email` | URL-encoded UTF-8; omitted if the token has none |
+| `X-User-Name` | URL-encoded UTF-8; omitted if the token has none |
+| `X-User-Roles` | Comma-joined roles; authorities become `ROLE_<role>` |
+| `X-User-Permissions` | Comma-joined effective permissions (`ADMIN` already expanded) |
+| `X-Correlation-Id` | Correlation id (generated by the gateway if absent) |
 
 ### Common error rows
 
@@ -42,8 +47,8 @@ These apply wherever the endpoint needs them and are not repeated in every table
 
 | Status | Code | When |
 |---|---|---|
-| 401 | `UNAUTHORIZED` | Missing/invalid bearer token (authenticated endpoints) |
-| 401 | `TOKEN_EXPIRED` | JWT `exp` passed |
+| 401 | `UNAUTHORIZED` | No `X-User-Id` from the gateway on an endpoint that needs an identity (#3–#9). A missing, invalid or expired bearer token is rejected by the **gateway** (`401 UNAUTHORIZED` / `TOKEN_EXPIRED`) before the request reaches vendor-service |
+| 403 | `FORBIDDEN` | Sent by the **gateway** when the endpoint's rule is not satisfied. vendor-service itself never checks roles or permissions |
 | 400 | `MALFORMED_REQUEST` | Unreadable JSON or wrong type |
 | 500 | `INTERNAL_ERROR` | Unexpected failure |
 
@@ -55,7 +60,7 @@ These apply wherever the endpoint needs them and are not repeated in every table
   "title": "Vendor application exists",
   "status": 409,
   "detail": "You already have a vendor application with status PENDING.",
-  "instance": "/api/v1/vendors/apply",
+  "instance": "/api/vendors/apply",
   "code": "VENDOR_APPLICATION_EXISTS",
   "traceId": "4bf92f3577b34da6a3ce929d0e0e4736",
   "correlationId": "c0a8012e-7f3a-4c1e-9a7a-2b1d5f0c9e11",
@@ -67,19 +72,21 @@ These apply wherever the endpoint needs them and are not repeated in every table
 
 ## Public & owner endpoints
 
-### 1. List approved stores
+### 1. List stores
 
 | | |
 |---|---|
-| Method & path | `GET /api/v1/vendors` |
-| Via gateway | `http://localhost:8080/api/v1/vendors` |
-| Access | 🌐 (only `APPROVED` vendors are returned) |
+| Method & path | `GET /api/vendors` |
+| Via gateway | `http://localhost:8080/api/vendors` |
+| Gateway rule | `catalog-public` (PUBLIC; the gateway still forwards `X-User-Permissions` when a token is sent) |
+| Access | 🌐 public view: only `APPROVED` vendors, public fields. Caller with forwarded `vendors:read`: every status and private fields |
 | Idempotent | yes (read‑only) |
 
 **Request headers**
 
 | Header | Required | Value |
 |---|---|---|
+| `Authorization` | no | `Bearer <access token>`; needed only for the wider view |
 | `X-Correlation-Id` | no | UUID. Generated by the gateway if absent |
 
 **Path / query parameters**
@@ -89,19 +96,19 @@ These apply wherever the endpoint needs them and are not repeated in every table
 | `page` | int | no | `0` | `>= 0` |
 | `size` | int | no | `20` | `1..100` |
 | `search` | string | no | — | Max 100 chars. Case‑insensitive "contains" on `storeName`. Blank = no filter |
-
-Sorting is fixed to `storeName,asc` (no `sort` parameter).
+| `status` | `VendorStatus` | no | all statuses | `vendors:read` only. One of `PENDING`, `APPROVED`, `REJECTED`, `SUSPENDED`, else 400. Ignored for the public view |
+| `sort` | string | no | `createdAt,desc` | `vendors:read` only. Property `createdAt` or `storeName`, direction `asc`/`desc`, anything else → 400. Ignored for the public view, which is always `storeName,asc` |
 
 **Request body** — none.
 
 **Processing flow**
-1. Validate `page`, `size`, `search` (`@Min`, `@Max`, `@Size` on `@RequestParam` with `@Validated` controller).
-2. Escape `%`, `_`, `\` in `search`.
-3. `VendorSearchRepository.search(APPROVED, term, PageRequest.of(page, size, Sort.by("storeName")))` and `count(APPROVED, term)` in parallel with `Mono.zip`.
-4. Map each row with `VendorMapper.toPublic` (no email, phone, GSTIN or street lines).
-5. Return `PageResponse<VendorPublicResponse>`.
+1. Validate `page`, `size`, `search`.
+2. `CurrentUserResolver.hasPermission(Permission.VENDORS_READ)` (true only when `X-User-Permissions` contains `vendors:read`; false for anonymous callers, whose client-sent `X-User-*` headers the gateway strips).
+3. **Public view** (`false`): `VendorService.listApproved(search, page)` searches `APPROVED` vendors sorted by `storeName,asc`, counts in parallel with `Mono.zip`, and maps each row with `VendorMapper.toPublic` (no email, phone, GSTIN, status or street lines).
+4. **Full view** (`true`): parse `status` and `sort`, then `VendorModerationService.list(status, search, page, sort)` searches every status (or the given one), counts in parallel and maps with `VendorMapper.toDetail(vendor, List.of())` (no history in lists).
+5. Return `PageResponse<VendorDetailResponse>`. The record is the superset of both views; fields that a view leaves `null` are omitted.
 
-**Success response** — `200 OK`
+**Success response, public view** — `200 OK`
 
 ```json
 {
@@ -127,33 +134,67 @@ Sorting is fixed to `storeName,asc` (no `sort` parameter).
 }
 ```
 
+**Success response, `vendors:read` view** — `200 OK` (`?status=PENDING`)
+
+```json
+{
+  "content": [
+    {
+      "id": "8d4c2b1a-9e7f-4a6b-b5c4-d3e2f1a0b9c8",
+      "storeName": "Kaveri Handlooms",
+      "slug": "kaveri-handlooms",
+      "description": "Handwoven Mysore silk sarees and cotton dhotis, direct from weavers.",
+      "city": "Mysuru",
+      "state": "Karnataka",
+      "ratingAverage": 0.0,
+      "ratingCount": 0,
+      "userId": "9b1d3c5e-2f4a-4b6c-8d7e-1a2b3c4d5e6f",
+      "businessEmail": "contact@kaverihandlooms.in",
+      "businessPhone": "+919845012345",
+      "gstin": "29AAKCK4521M1ZQ",
+      "pickupAddress": { "line1": "No. 18, Silk Weavers Colony", "line2": "Ashokapuram",
+                         "city": "Mysuru", "state": "Karnataka", "postalCode": "570008", "country": "IN" },
+      "status": "PENDING",
+      "createdAt": "2026-10-13T07:45:10.218Z",
+      "updatedAt": "2026-10-13T07:45:10.218Z"
+    }
+  ],
+  "page": 0, "size": 20, "totalElements": 1, "totalPages": 1, "first": true, "last": true
+}
+```
+
 **Error responses**
 
 | Status | Code | When |
 |---|---|---|
-| 400 | `VALIDATION_FAILED` | `page < 0`, `size` outside 1..100, `search` longer than 100 |
+| 400 | `VALIDATION_FAILED` | `page < 0`, `size` outside 1..100, `search` longer than 100; with `vendors:read` also an unknown `status` or a bad `sort` property/direction |
 
 **curl example**
 
 ```bash
-curl -s "http://localhost:8080/api/v1/vendors?search=audio&page=0&size=10"
+curl -s "http://localhost:8080/api/vendors?search=audio&page=0&size=10"
+
+curl -s "http://localhost:8080/api/vendors?status=PENDING&sort=createdAt,asc" \
+  -H "Authorization: Bearer $ADMIN_TOKEN"
 ```
 
 ---
 
-### 2. Get public store page
+### 2. Get store page
 
 | | |
 |---|---|
-| Method & path | `GET /api/v1/vendors/{vendorId}` |
-| Via gateway | `http://localhost:8080/api/v1/vendors/{vendorId}` |
-| Access | 🌐 (`APPROVED` only, everything else looks like "not found") |
+| Method & path | `GET /api/vendors/{vendorId}` |
+| Via gateway | `http://localhost:8080/api/vendors/{vendorId}` |
+| Gateway rule | `catalog-public` (PUBLIC; `X-User-Permissions` forwarded when a token is sent) |
+| Access | 🌐 public view: `APPROVED` only, everything else looks like "not found". Caller with forwarded `vendors:read`: any status, private fields and status history |
 | Idempotent | yes |
 
 **Request headers**
 
 | Header | Required | Value |
 |---|---|---|
+| `Authorization` | no | `Bearer <access token>`; needed only for the wider view |
 | `X-Correlation-Id` | no | UUID |
 
 **Path / query parameters**
@@ -166,11 +207,12 @@ curl -s "http://localhost:8080/api/v1/vendors?search=audio&page=0&size=10"
 
 **Processing flow**
 1. Validate `vendorId` format.
-2. `VendorRepository.findByIdAndStatus(vendorId, APPROVED)`.
-3. Empty → `VendorNotFoundException` (also for `PENDING`, `REJECTED`, `SUSPENDED`, so non‑public stores are not revealed).
-4. Map with `VendorMapper.toPublic`.
+2. `CurrentUserResolver.hasPermission(Permission.VENDORS_READ)`.
+3. **Public view:** `VendorService.getApproved(vendorId)` loads the vendor and keeps it only when `APPROVED`. Empty → `VendorNotFoundException` (also for `PENDING`, `REJECTED`, `SUSPENDED`, so non‑public stores are not revealed). Map with `VendorMapper.toPublic`.
+4. **Full view:** `VendorModerationService.get(vendorId)` loads the vendor in any status (empty → `404 VENDOR_NOT_FOUND`) zipped with `VendorStatusHistoryRepository.findByVendorIdOrderByCreatedAtAsc(vendorId)`, then `VendorMapper.toDetail(vendor, history)`.
+5. Return `VendorDetailResponse`.
 
-**Success response** — `200 OK`
+**Success response, public view** — `200 OK`
 
 ```json
 {
@@ -186,17 +228,51 @@ curl -s "http://localhost:8080/api/v1/vendors?search=audio&page=0&size=10"
 }
 ```
 
+**Success response, `vendors:read` view** — `200 OK`
+
+```json
+{
+  "id": "5e8f2a7b-1c3d-4e9f-a0b1-c2d3e4f5a6b7",
+  "storeName": "Acme Audio",
+  "slug": "acme-audio",
+  "description": "Earbuds, headphones and speakers from top Indian brands.",
+  "city": "Bengaluru",
+  "state": "Karnataka",
+  "ratingAverage": 0.0,
+  "ratingCount": 0,
+  "memberSince": "2026-09-02T06:30:00Z",
+  "userId": "3f2b8c1e-5d4a-4e7b-9a10-6c2d8e4f1a22",
+  "businessEmail": "sales@acmeaudio.in",
+  "businessPhone": "+919876543210",
+  "gstin": "29ABCDE1234F1Z5",
+  "pickupAddress": { "line1": "42, 2nd Cross, Koramangala 5th Block", "line2": "Near Forum Mall",
+                     "city": "Bengaluru", "state": "Karnataka", "postalCode": "560095", "country": "IN" },
+  "status": "APPROVED",
+  "approvedAt": "2026-09-02T06:30:00Z",
+  "approvedBy": "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d",
+  "createdAt": "2026-09-01T11:05:12Z",
+  "updatedAt": "2026-09-02T06:30:00Z",
+  "statusHistory": [
+    { "toStatus": "PENDING", "changedBy": "3f2b8c1e-5d4a-4e7b-9a10-6c2d8e4f1a22", "createdAt": "2026-09-01T11:05:12Z" },
+    { "fromStatus": "PENDING", "toStatus": "APPROVED", "changedBy": "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d", "createdAt": "2026-09-02T06:30:00Z" }
+  ]
+}
+```
+
 **Error responses**
 
 | Status | Code | When |
 |---|---|---|
 | 400 | `VALIDATION_FAILED` | `vendorId` is not a UUID |
-| 404 | `VENDOR_NOT_FOUND` | Unknown id or vendor not `APPROVED` |
+| 404 | `VENDOR_NOT_FOUND` | Unknown id; in the public view also a vendor that is not `APPROVED` |
 
 **curl example**
 
 ```bash
-curl -s http://localhost:8080/api/v1/vendors/5e8f2a7b-1c3d-4e9f-a0b1-c2d3e4f5a6b7
+curl -s http://localhost:8080/api/vendors/5e8f2a7b-1c3d-4e9f-a0b1-c2d3e4f5a6b7
+
+curl -s http://localhost:8080/api/vendors/5e8f2a7b-1c3d-4e9f-a0b1-c2d3e4f5a6b7 \
+  -H "Authorization: Bearer $ADMIN_TOKEN"
 ```
 
 ---
@@ -205,9 +281,10 @@ curl -s http://localhost:8080/api/v1/vendors/5e8f2a7b-1c3d-4e9f-a0b1-c2d3e4f5a6b
 
 | | |
 |---|---|
-| Method & path | `POST /api/v1/vendors/apply` |
-| Via gateway | `http://localhost:8080/api/v1/vendors/apply` |
-| Access | 👤 (the applicant is always the JWT `sub`) |
+| Method & path | `POST /api/vendors/apply` |
+| Via gateway | `http://localhost:8080/api/vendors/apply` |
+| Gateway rule | `vendor-apply` (`vendors:apply:own`) |
+| Access | 👤 (the applicant is always `X-User-Id`, the token `sub`) |
 | Idempotent | no. A second call returns `409 VENDOR_APPLICATION_EXISTS` (the unique `user_id` makes duplicates impossible) |
 
 **Request headers**
@@ -256,7 +333,7 @@ curl -s http://localhost:8080/api/v1/vendors/5e8f2a7b-1c3d-4e9f-a0b1-c2d3e4f5a6b
 
 **Processing flow**
 1. Validate the body (400 on failure).
-2. Resolve `CurrentUser` from the JWT (`userId = sub`).
+2. Resolve `CurrentUser` from the gateway headers (`userId = X-User-Id`, the token `sub`).
 3. `VendorRepository.findByUserId(userId)`:
    - **empty** → new application: `Vendor.newApplication(userId)`, `fromStatus = null`.
    - **`REJECTED`** → re‑application on the same row, `fromStatus = REJECTED`, `rejectionReason` cleared.
@@ -266,10 +343,10 @@ curl -s http://localhost:8080/api/v1/vendors/5e8f2a7b-1c3d-4e9f-a0b1-c2d3e4f5a6b
 6. `VendorMapper.applyApplication(...)`, status `PENDING`.
 7. **One transaction** (`TransactionalOperator`): save the vendor (insert, or update with `version` check) + insert `vendor_status_history` (`fromStatus → PENDING`, `changedBy = userId`).
 8. Map DB errors: `DuplicateKeyException` on `uk_vendors_user_id` or `OptimisticLockingFailureException` → `409 VENDOR_APPLICATION_EXISTS` (a parallel request won), on `uk_vendors_store_name` / `uk_vendors_slug` → `409 STORE_NAME_TAKEN`.
-9. After commit: `VendorNotifier.applicationReceived(vendor)` → `POST /internal/v1/notifications` `{ recipientType: ADMINS, type: VENDOR_APPLICATION_RECEIVED, channels: [IN_APP], referenceType: VENDOR, referenceId: vendorId }`, fire‑and‑forget.
-10. Return `201 Created` with `Location: /api/v1/vendors/me`.
+9. After commit: `VendorNotifier.applicationReceived(vendor)` → `POST /internal/notifications` `{ recipientType: ADMINS, type: VENDOR_APPLICATION_RECEIVED, channels: [IN_APP], referenceType: VENDOR, referenceId: vendorId }`, fire‑and‑forget.
+10. Return `201 Created` with `Location: /api/vendors/me`.
 
-**Success response** — `201 Created`, header `Location: /api/v1/vendors/me`
+**Success response** — `201 Created`, header `Location: /api/vendors/me`
 
 ```json
 {
@@ -306,7 +383,7 @@ curl -s http://localhost:8080/api/v1/vendors/5e8f2a7b-1c3d-4e9f-a0b1-c2d3e4f5a6b
 **curl example**
 
 ```bash
-curl -s -X POST http://localhost:8080/api/v1/vendors/apply \
+curl -s -X POST http://localhost:8080/api/vendors/apply \
   -H "Authorization: Bearer $TOKEN" \
   -H "Content-Type: application/json" \
   -d '{
@@ -326,9 +403,10 @@ curl -s -X POST http://localhost:8080/api/v1/vendors/apply \
 
 | | |
 |---|---|
-| Method & path | `GET /api/v1/vendors/me` |
-| Via gateway | `http://localhost:8080/api/v1/vendors/me` |
-| Access | 👤 (own: looked up by JWT `sub`, any status) |
+| Method & path | `GET /api/vendors/me` |
+| Via gateway | `http://localhost:8080/api/vendors/me` |
+| Gateway rule | `vendor-application-read` (`vendors:apply:own`) |
+| Access | 👤 (own: looked up by `X-User-Id`, any status) |
 | Idempotent | yes |
 
 **Request headers**
@@ -383,7 +461,7 @@ curl -s -X POST http://localhost:8080/api/v1/vendors/apply \
 **curl example**
 
 ```bash
-curl -s http://localhost:8080/api/v1/vendors/me -H "Authorization: Bearer $TOKEN"
+curl -s http://localhost:8080/api/vendors/me -H "Authorization: Bearer $TOKEN"
 ```
 
 ---
@@ -392,8 +470,9 @@ curl -s http://localhost:8080/api/v1/vendors/me -H "Authorization: Bearer $TOKEN
 
 | | |
 |---|---|
-| Method & path | `PUT /api/v1/vendors/me` |
-| Via gateway | `http://localhost:8080/api/v1/vendors/me` |
+| Method & path | `PUT /api/vendors/me` |
+| Via gateway | `http://localhost:8080/api/vendors/me` |
+| Gateway rule | `vendor-store-update` (`store:manage`, held by `VENDOR`) |
 | Access | 🏪 (own) and status must be `APPROVED` |
 | Idempotent | yes (same body → same state) |
 
@@ -401,7 +480,7 @@ curl -s http://localhost:8080/api/v1/vendors/me -H "Authorization: Bearer $TOKEN
 
 | Header | Required | Value |
 |---|---|---|
-| `Authorization` | yes | `Bearer <access token>` with role `VENDOR` |
+| `Authorization` | yes | `Bearer <access token>` |
 | `Content-Type` | yes | `application/json` |
 | `X-Correlation-Id` | no | UUID |
 
@@ -435,7 +514,7 @@ curl -s http://localhost:8080/api/v1/vendors/me -H "Authorization: Bearer $TOKEN
 
 **Processing flow**
 1. Validate the body.
-2. Role check: `@PreAuthorize("hasRole('VENDOR')")` → `403 FORBIDDEN`. (A user approved a moment ago must refresh their token first.)
+2. No role check in the service: the gateway rule `vendor-store-update` already required `store:manage` (a user approved a moment ago must refresh their token first).
 3. `findByUserId(userId)` → empty → `404 VENDOR_NOT_FOUND`.
 4. `status != APPROVED` → `403 VENDOR_NOT_ACTIVE` (e.g. `SUSPENDED`; the role is kept on suspension).
 5. If `storeName` changed: new slug, `existsByStoreNameOrSlugAndIdNot(name, slug, vendorId)` → `409 STORE_NAME_TAKEN`.
@@ -475,7 +554,6 @@ curl -s http://localhost:8080/api/v1/vendors/me -H "Authorization: Bearer $TOKEN
 | Status | Code | When |
 |---|---|---|
 | 400 | `VALIDATION_FAILED` | Field rules fail |
-| 403 | `FORBIDDEN` | Token has no `VENDOR` role |
 | 403 | `VENDOR_NOT_ACTIVE` | Vendor status is not `APPROVED` |
 | 404 | `VENDOR_NOT_FOUND` | No vendor row for this user |
 | 409 | `STORE_NAME_TAKEN` | New store name/slug belongs to another vendor |
@@ -484,7 +562,7 @@ curl -s http://localhost:8080/api/v1/vendors/me -H "Authorization: Bearer $TOKEN
 **curl example**
 
 ```bash
-curl -s -X PUT http://localhost:8080/api/v1/vendors/me \
+curl -s -X PUT http://localhost:8080/api/vendors/me \
   -H "Authorization: Bearer $VENDOR_TOKEN" \
   -H "Content-Type: application/json" \
   -d '{
@@ -499,171 +577,27 @@ curl -s -X PUT http://localhost:8080/api/v1/vendors/me \
 
 ---
 
-## Admin endpoints
+## Moderation endpoints
 
-All admin endpoints: `Authorization: Bearer <token>` whose `permissions` claim holds the endpoint's permission (`vendors:read` for #6–#7, `vendors:manage` for #8–#11). System `ADMIN` holds both; a custom role such as `VENDOR_MANAGER` may too. Missing permission → `403 FORBIDDEN` (`@PreAuthorize("hasAuthority('…')")`).
+All moderation endpoints sit under `/api/vendors/{vendorId}/…` and need `Authorization: Bearer <token>`. The gateway rule `vendors-manage` requires `vendors:manage` (system `ADMIN` holds it; a custom role such as `VENDOR_MANAGER` may too) and answers `403 FORBIDDEN` otherwise. vendor-service does not re‑check the permission; it records the caller's user id as `approvedBy` / `changedBy`. Without a token the service answers `401 UNAUTHORIZED`.
 
-### 6. List vendors (admin)
+Every moderation call returns the full view of `VendorDetailResponse` (the same record as #2 with `vendors:read`), including `statusHistory`. The samples below leave out the directory fields `city`, `state`, `ratingAverage`, `ratingCount` and `memberSince` for brevity.
 
-| | |
-|---|---|
-| Method & path | `GET /api/v1/admin/vendors` |
-| Via gateway | `http://localhost:8080/api/v1/admin/vendors` |
-| Access | 🔑 `vendors:read` (ADMIN or any role holding it) |
-| Idempotent | yes |
-
-**Request headers**
-
-| Header | Required | Value |
-|---|---|---|
-| `Authorization` | yes | `Bearer <token with vendors:read>` |
-| `X-Correlation-Id` | no | UUID |
-
-**Path / query parameters**
-
-| Name | Type | Required | Default | Validation |
-|---|---|---|---|---|
-| `status` | `VendorStatus` | no | all statuses | One of `PENDING`, `APPROVED`, `REJECTED`, `SUSPENDED`, else 400 |
-| `search` | string | no | — | Max 100. "Contains" on `storeName` |
-| `page` | int | no | `0` | `>= 0` |
-| `size` | int | no | `20` | `1..100` |
-| `sort` | string | no | `createdAt,desc` | Property `createdAt` or `storeName`, direction `asc`/`desc`. Anything else → 400 |
-
-**Request body** — none.
-
-**Processing flow**
-1. Validate params and whitelist the sort property.
-2. `VendorSearchRepository.search(status, term, pageable)` + `count(status, term)` zipped.
-3. Map with `VendorMapper.toAdmin(vendor, List.of())` (no history in lists).
-4. Return `PageResponse<VendorAdminResponse>`.
-
-**Success response** — `200 OK` (`?status=PENDING`)
-
-```json
-{
-  "content": [
-    {
-      "id": "8d4c2b1a-9e7f-4a6b-b5c4-d3e2f1a0b9c8",
-      "userId": "9b1d3c5e-2f4a-4b6c-8d7e-1a2b3c4d5e6f",
-      "storeName": "Kaveri Handlooms",
-      "slug": "kaveri-handlooms",
-      "description": "Handwoven Mysore silk sarees and cotton dhotis, direct from weavers.",
-      "businessEmail": "contact@kaverihandlooms.in",
-      "businessPhone": "+919845012345",
-      "gstin": "29AAKCK4521M1ZQ",
-      "pickupAddress": { "line1": "No. 18, Silk Weavers Colony", "line2": "Ashokapuram",
-                         "city": "Mysuru", "state": "Karnataka", "postalCode": "570008", "country": "IN" },
-      "status": "PENDING",
-      "createdAt": "2026-10-13T07:45:10.218Z",
-      "updatedAt": "2026-10-13T07:45:10.218Z"
-    }
-  ],
-  "page": 0, "size": 20, "totalElements": 1, "totalPages": 1, "first": true, "last": true
-}
-```
-
-**Error responses**
-
-| Status | Code | When |
-|---|---|---|
-| 400 | `VALIDATION_FAILED` | Unknown `status`, bad `sort` property/direction, page/size out of range |
-| 403 | `FORBIDDEN` | Caller lacks `vendors:read` |
-
-**curl example**
-
-```bash
-curl -s "http://localhost:8080/api/v1/admin/vendors?status=PENDING&sort=createdAt,asc" \
-  -H "Authorization: Bearer $ADMIN_TOKEN"
-```
-
----
-
-### 7. Get vendor (admin)
+### 6. Approve vendor
 
 | | |
 |---|---|
-| Method & path | `GET /api/v1/admin/vendors/{vendorId}` |
-| Via gateway | `http://localhost:8080/api/v1/admin/vendors/{vendorId}` |
-| Access | 🔑 `vendors:read` (ADMIN or any role holding it); any status |
-| Idempotent | yes |
-
-**Request headers**
-
-| Header | Required | Value |
-|---|---|---|
-| `Authorization` | yes | `Bearer <token with vendors:read>` |
-| `X-Correlation-Id` | no | UUID |
-
-**Path / query parameters**
-
-| Name | Type | Required | Default | Validation |
-|---|---|---|---|---|
-| `vendorId` | UUID string | yes | — | UUID format |
-
-**Request body** — none.
-
-**Processing flow**
-1. `VendorRepository.findById(vendorId)` → empty → `404 VENDOR_NOT_FOUND`.
-2. `VendorStatusHistoryRepository.findByVendorIdOrderByCreatedAtAsc(vendorId).collectList()` (zipped with step 1).
-3. `VendorMapper.toAdmin(vendor, history)`.
-
-**Success response** — `200 OK`
-
-```json
-{
-  "id": "5e8f2a7b-1c3d-4e9f-a0b1-c2d3e4f5a6b7",
-  "userId": "3f2b8c1e-5d4a-4e7b-9a10-6c2d8e4f1a22",
-  "storeName": "Acme Audio",
-  "slug": "acme-audio",
-  "description": "Earbuds, headphones and speakers from top Indian brands.",
-  "businessEmail": "sales@acmeaudio.in",
-  "businessPhone": "+919876543210",
-  "gstin": "29ABCDE1234F1Z5",
-  "pickupAddress": { "line1": "42, 2nd Cross, Koramangala 5th Block", "line2": "Near Forum Mall",
-                     "city": "Bengaluru", "state": "Karnataka", "postalCode": "560095", "country": "IN" },
-  "status": "APPROVED",
-  "approvedAt": "2026-09-02T06:30:00Z",
-  "approvedBy": "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d",
-  "createdAt": "2026-09-01T11:05:12Z",
-  "updatedAt": "2026-09-02T06:30:00Z",
-  "statusHistory": [
-    { "toStatus": "PENDING", "changedBy": "3f2b8c1e-5d4a-4e7b-9a10-6c2d8e4f1a22", "createdAt": "2026-09-01T11:05:12Z" },
-    { "fromStatus": "PENDING", "toStatus": "APPROVED", "changedBy": "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d", "createdAt": "2026-09-02T06:30:00Z" }
-  ]
-}
-```
-
-**Error responses**
-
-| Status | Code | When |
-|---|---|---|
-| 400 | `VALIDATION_FAILED` | `vendorId` is not a UUID |
-| 403 | `FORBIDDEN` | Caller lacks `vendors:read` |
-| 404 | `VENDOR_NOT_FOUND` | Unknown id |
-
-**curl example**
-
-```bash
-curl -s http://localhost:8080/api/v1/admin/vendors/5e8f2a7b-1c3d-4e9f-a0b1-c2d3e4f5a6b7 \
-  -H "Authorization: Bearer $ADMIN_TOKEN"
-```
-
----
-
-### 8. Approve vendor
-
-| | |
-|---|---|
-| Method & path | `POST /api/v1/admin/vendors/{vendorId}/approve` |
-| Via gateway | `http://localhost:8080/api/v1/admin/vendors/{vendorId}/approve` |
-| Access | 🔑 `vendors:manage` (ADMIN or any role holding it) |
+| Method & path | `POST /api/vendors/{vendorId}/approve` |
+| Via gateway | `http://localhost:8080/api/vendors/{vendorId}/approve` |
+| Gateway rule | `vendors-manage` (`vendors:manage`) |
+| Access | 🔑 `vendors:manage` |
 | Idempotent | **safe to retry after a failure**: the role grant is idempotent and the status only changes once. Approving an already `APPROVED` vendor returns `409 INVALID_VENDOR_STATE` |
 
 **Request headers**
 
 | Header | Required | Value |
 |---|---|---|
-| `Authorization` | yes | `Bearer <token with vendors:manage>` |
+| `Authorization` | yes | `Bearer <token>`; the gateway checks `vendors:manage` |
 | `X-Correlation-Id` | no | UUID |
 
 **Path / query parameters**
@@ -677,14 +611,14 @@ curl -s http://localhost:8080/api/v1/admin/vendors/5e8f2a7b-1c3d-4e9f-a0b1-c2d3e
 **Processing flow**
 1. Load vendor → `404 VENDOR_NOT_FOUND`.
 2. `status.canTransitionTo(APPROVED)` must be true, i.e. status is `PENDING` → else `409 INVALID_VENDOR_STATE` (no remote call is made).
-3. **Remote call first, outside any transaction:** `UserClient.grantVendorRole(userId)` → user-service `POST /internal/v1/users/{userId}/roles {"role":"VENDOR","action":"GRANT"}`. Idempotent, so retried up to 2× on connect errors/timeouts/503.
+3. **Remote call first, outside any transaction:** `UserClient.grantVendorRole(userId)` → user-service `POST /internal/users/{userId}/roles {"role":"VENDOR","action":"GRANT"}`. Idempotent, so retried up to 2× on connect errors/timeouts/503.
    - 404 → `404 USER_NOT_FOUND`. Timeout → `504 DOWNSTREAM_TIMEOUT`. 5xx / circuit open → `503 DOWNSTREAM_UNAVAILABLE`. The vendor stays `PENDING` and the admin can retry.
 4. **Then one DB transaction:** `status = APPROVED`, `approvedAt = now`, `approvedBy = adminId`, save with `version` check + insert history (`PENDING → APPROVED`, `changedBy = adminId`).
    - `OptimisticLockingFailureException` → `409 INVALID_VENDOR_STATE` (another admin acted first).
 5. After commit: notify `VENDOR_APPROVED` to `USER` = `vendor.userId`, channels `IN_APP, EMAIL`, reference `VENDOR / vendorId` (fire‑and‑forget).
-6. Load history and return `VendorAdminResponse`.
+6. Load history and return `VendorDetailResponse`.
 
-> **Why grant first?** No HTTP call may run inside a DB transaction (it would hold a connection and row locks for up to seconds and couldn't be rolled back anyway). If step 4 fails after step 3 succeeded, the user has the `VENDOR` role but the vendor is still `PENDING`. That is **harmless**: product, inventory and order services always check `status == APPROVED` through `GET /internal/v1/vendors/by-user/{userId}`, so the role alone unlocks nothing. Re‑running approve is safe because the grant is idempotent and the status is still `PENDING`. See [04-sequence-flows.md §3](04-sequence-flows.md#3-approve-vendor).
+> **Why grant first?** No HTTP call may run inside a DB transaction (it would hold a connection and row locks for up to seconds and couldn't be rolled back anyway). If step 4 fails after step 3 succeeded, the user has the `VENDOR` role but the vendor is still `PENDING`. That is **harmless**: product, inventory and order services always check `status == APPROVED` through `GET /internal/vendors/by-user/{userId}`, so the role alone unlocks nothing. Re‑running approve is safe because the grant is idempotent and the status is still `PENDING`. See [04-sequence-flows.md §3](04-sequence-flows.md#3-approve-vendor).
 
 **Success response** — `200 OK`
 
@@ -717,7 +651,6 @@ curl -s http://localhost:8080/api/v1/admin/vendors/5e8f2a7b-1c3d-4e9f-a0b1-c2d3e
 | Status | Code | When |
 |---|---|---|
 | 400 | `VALIDATION_FAILED` | `vendorId` is not a UUID |
-| 403 | `FORBIDDEN` | Caller lacks `vendors:manage` |
 | 404 | `VENDOR_NOT_FOUND` | Unknown id |
 | 404 | `USER_NOT_FOUND` | user-service doesn't know the vendor's user |
 | 409 | `INVALID_VENDOR_STATE` | Status is not `PENDING`, or concurrent modification |
@@ -727,26 +660,27 @@ curl -s http://localhost:8080/api/v1/admin/vendors/5e8f2a7b-1c3d-4e9f-a0b1-c2d3e
 **curl example**
 
 ```bash
-curl -s -X POST http://localhost:8080/api/v1/admin/vendors/8d4c2b1a-9e7f-4a6b-b5c4-d3e2f1a0b9c8/approve \
+curl -s -X POST http://localhost:8080/api/vendors/8d4c2b1a-9e7f-4a6b-b5c4-d3e2f1a0b9c8/approve \
   -H "Authorization: Bearer $ADMIN_TOKEN"
 ```
 
 ---
 
-### 9. Reject vendor
+### 7. Reject vendor
 
 | | |
 |---|---|
-| Method & path | `POST /api/v1/admin/vendors/{vendorId}/reject` |
-| Via gateway | `http://localhost:8080/api/v1/admin/vendors/{vendorId}/reject` |
-| Access | 🔑 `vendors:manage` (ADMIN or any role holding it) |
+| Method & path | `POST /api/vendors/{vendorId}/reject` |
+| Via gateway | `http://localhost:8080/api/vendors/{vendorId}/reject` |
+| Gateway rule | `vendors-manage` (`vendors:manage`) |
+| Access | 🔑 `vendors:manage` |
 | Idempotent | no. A second call returns `409 INVALID_VENDOR_STATE` |
 
 **Request headers**
 
 | Header | Required | Value |
 |---|---|---|
-| `Authorization` | yes | `Bearer <token with vendors:manage>` |
+| `Authorization` | yes | `Bearer <token>`; the gateway checks `vendors:manage` |
 | `Content-Type` | yes | `application/json` |
 | `X-Correlation-Id` | no | UUID |
 
@@ -771,7 +705,7 @@ curl -s -X POST http://localhost:8080/api/v1/admin/vendors/8d4c2b1a-9e7f-4a6b-b5
 2. Load vendor → `404`. Status must be `PENDING` → else `409 INVALID_VENDOR_STATE`.
 3. One transaction: `status = REJECTED`, `rejectionReason = reason`, save (version) + history (`PENDING → REJECTED`, `reason`, `changedBy = adminId`). No remote call (the user never had the `VENDOR` role).
 4. After commit: notify `VENDOR_REJECTED` to `USER`, channels `IN_APP, EMAIL`, message includes the reason.
-5. Return `VendorAdminResponse` with history.
+5. Return `VendorDetailResponse` with history.
 
 **Success response** — `200 OK`
 
@@ -803,14 +737,13 @@ curl -s -X POST http://localhost:8080/api/v1/admin/vendors/8d4c2b1a-9e7f-4a6b-b5
 | Status | Code | When |
 |---|---|---|
 | 400 | `VALIDATION_FAILED` | `reason` missing, blank, shorter than 5 or longer than 500 |
-| 403 | `FORBIDDEN` | Caller lacks `vendors:manage` |
 | 404 | `VENDOR_NOT_FOUND` | Unknown id |
 | 409 | `INVALID_VENDOR_STATE` | Status is not `PENDING`, or concurrent modification |
 
 **curl example**
 
 ```bash
-curl -s -X POST http://localhost:8080/api/v1/admin/vendors/2a3b4c5d-6e7f-4801-9a2b-3c4d5e6f7a8b/reject \
+curl -s -X POST http://localhost:8080/api/vendors/2a3b4c5d-6e7f-4801-9a2b-3c4d5e6f7a8b/reject \
   -H "Authorization: Bearer $ADMIN_TOKEN" \
   -H "Content-Type: application/json" \
   -d '{"reason":"GSTIN does not match the business name on the GST portal"}'
@@ -818,20 +751,21 @@ curl -s -X POST http://localhost:8080/api/v1/admin/vendors/2a3b4c5d-6e7f-4801-9a
 
 ---
 
-### 10. Suspend vendor
+### 8. Suspend vendor
 
 | | |
 |---|---|
-| Method & path | `POST /api/v1/admin/vendors/{vendorId}/suspend` |
-| Via gateway | `http://localhost:8080/api/v1/admin/vendors/{vendorId}/suspend` |
-| Access | 🔑 `vendors:manage` (ADMIN or any role holding it) |
+| Method & path | `POST /api/vendors/{vendorId}/suspend` |
+| Via gateway | `http://localhost:8080/api/vendors/{vendorId}/suspend` |
+| Gateway rule | `vendors-manage` (`vendors:manage`) |
+| Access | 🔑 `vendors:manage` |
 | Idempotent | safe to retry after a failure (visibility update is idempotent). Suspending an already `SUSPENDED` vendor → `409` |
 
 **Request headers**
 
 | Header | Required | Value |
 |---|---|---|
-| `Authorization` | yes | `Bearer <token with vendors:manage>` |
+| `Authorization` | yes | `Bearer <token>`; the gateway checks `vendors:manage` |
 | `Content-Type` | yes | `application/json` |
 | `X-Correlation-Id` | no | UUID |
 
@@ -854,11 +788,11 @@ curl -s -X POST http://localhost:8080/api/v1/admin/vendors/2a3b4c5d-6e7f-4801-9a
 **Processing flow**
 1. Validate body.
 2. Load vendor → `404`. Status must be `APPROVED` → else `409 INVALID_VENDOR_STATE`.
-3. **Remote call first:** `ProductClient.setVendorVisibility(vendorId, false)` → product-service `PATCH /internal/v1/products/by-vendor/{vendorId}/visibility {"vendorActive": false}`. Idempotent, retried up to 2×. Failure → `503`/`504`, vendor stays `APPROVED`.
+3. **Remote call first:** `ProductClient.setVendorVisibility(vendorId, false)` → product-service `PATCH /internal/products/by-vendor/{vendorId}/visibility {"vendorActive": false}`. Idempotent, retried up to 2×. Failure → `503`/`504`, vendor stays `APPROVED`.
 4. **Then one transaction:** `status = SUSPENDED`, `suspensionReason = reason`, save (version) + history (`APPROVED → SUSPENDED`, reason).
 5. The `VENDOR` role is **not** revoked (other services block via status, immediately).
 6. After commit: notify `VENDOR_SUSPENDED` to `USER`, `IN_APP, EMAIL`, message includes the reason.
-7. Return `VendorAdminResponse`.
+7. Return `VendorDetailResponse`.
 
 > If step 4 fails after step 3, the products are hidden while the vendor is still `APPROVED`. That matches what the admin asked for, and repeating the suspend call (still allowed, status unchanged) completes it.
 
@@ -895,7 +829,6 @@ curl -s -X POST http://localhost:8080/api/v1/admin/vendors/2a3b4c5d-6e7f-4801-9a
 | Status | Code | When |
 |---|---|---|
 | 400 | `VALIDATION_FAILED` | `reason` invalid |
-| 403 | `FORBIDDEN` | Caller lacks `vendors:manage` |
 | 404 | `VENDOR_NOT_FOUND` | Unknown id |
 | 409 | `INVALID_VENDOR_STATE` | Status is not `APPROVED`, or concurrent modification |
 | 503 | `DOWNSTREAM_UNAVAILABLE` | product-service down / circuit open |
@@ -904,7 +837,7 @@ curl -s -X POST http://localhost:8080/api/v1/admin/vendors/2a3b4c5d-6e7f-4801-9a
 **curl example**
 
 ```bash
-curl -s -X POST http://localhost:8080/api/v1/admin/vendors/5e8f2a7b-1c3d-4e9f-a0b1-c2d3e4f5a6b7/suspend \
+curl -s -X POST http://localhost:8080/api/vendors/5e8f2a7b-1c3d-4e9f-a0b1-c2d3e4f5a6b7/suspend \
   -H "Authorization: Bearer $ADMIN_TOKEN" \
   -H "Content-Type: application/json" \
   -d '{"reason":"Multiple customer complaints about counterfeit products"}'
@@ -912,20 +845,21 @@ curl -s -X POST http://localhost:8080/api/v1/admin/vendors/5e8f2a7b-1c3d-4e9f-a0
 
 ---
 
-### 11. Reactivate vendor
+### 9. Reactivate vendor
 
 | | |
 |---|---|
-| Method & path | `POST /api/v1/admin/vendors/{vendorId}/reactivate` |
-| Via gateway | `http://localhost:8080/api/v1/admin/vendors/{vendorId}/reactivate` |
-| Access | 🔑 `vendors:manage` (ADMIN or any role holding it) |
+| Method & path | `POST /api/vendors/{vendorId}/reactivate` |
+| Via gateway | `http://localhost:8080/api/vendors/{vendorId}/reactivate` |
+| Gateway rule | `vendors-manage` (`vendors:manage`) |
+| Access | 🔑 `vendors:manage` |
 | Idempotent | safe to retry after a failure. Reactivating an `APPROVED` vendor → `409` |
 
 **Request headers**
 
 | Header | Required | Value |
 |---|---|---|
-| `Authorization` | yes | `Bearer <token with vendors:manage>` |
+| `Authorization` | yes | `Bearer <token>`; the gateway checks `vendors:manage` |
 | `X-Correlation-Id` | no | UUID |
 
 **Path / query parameters**
@@ -941,7 +875,7 @@ curl -s -X POST http://localhost:8080/api/v1/admin/vendors/5e8f2a7b-1c3d-4e9f-a0
 2. **Remote call first:** `ProductClient.setVendorVisibility(vendorId, true)`. Failure → `503`/`504`, vendor stays `SUSPENDED`.
 3. **Then one transaction:** `status = APPROVED`, `suspensionReason = null`, save (version) + history (`SUSPENDED → APPROVED`). `approvedAt`/`approvedBy` keep the original approval.
 4. After commit: notify `VENDOR_APPROVED` (title "Your store is active again") to `USER`, `IN_APP, EMAIL`.
-5. Return `VendorAdminResponse`.
+5. Return `VendorDetailResponse`.
 
 **Success response** — `200 OK` (abridged: same shape as approve)
 
@@ -967,7 +901,6 @@ curl -s -X POST http://localhost:8080/api/v1/admin/vendors/5e8f2a7b-1c3d-4e9f-a0
 | Status | Code | When |
 |---|---|---|
 | 400 | `VALIDATION_FAILED` | `vendorId` is not a UUID |
-| 403 | `FORBIDDEN` | Caller lacks `vendors:manage` |
 | 404 | `VENDOR_NOT_FOUND` | Unknown id |
 | 409 | `INVALID_VENDOR_STATE` | Status is not `SUSPENDED`, or concurrent modification |
 | 503 | `DOWNSTREAM_UNAVAILABLE` | product-service down / circuit open |
@@ -976,7 +909,7 @@ curl -s -X POST http://localhost:8080/api/v1/admin/vendors/5e8f2a7b-1c3d-4e9f-a0
 **curl example**
 
 ```bash
-curl -s -X POST http://localhost:8080/api/v1/admin/vendors/5e8f2a7b-1c3d-4e9f-a0b1-c2d3e4f5a6b7/reactivate \
+curl -s -X POST http://localhost:8080/api/vendors/5e8f2a7b-1c3d-4e9f-a0b1-c2d3e4f5a6b7/reactivate \
   -H "Authorization: Bearer $ADMIN_TOKEN"
 ```
 
@@ -984,24 +917,23 @@ curl -s -X POST http://localhost:8080/api/v1/admin/vendors/5e8f2a7b-1c3d-4e9f-a0
 
 ## Internal endpoints (Internal — not routed by gateway)
 
-The gateway returns `404` for `/internal/**`. Call the service directly. `InternalTokenFilter` (common) rejects a missing or wrong `X-Internal-Token` with `401 INVALID_INTERNAL_TOKEN`. No JWT is needed.
+The gateway returns `404` for `/internal/**`. Call the service directly. There is no token check: the endpoints are protected by the network. vendor-service binds `server.address: 127.0.0.1`, so only the same machine (the gateway and the other services) can reach them; in a container / Kubernetes deployment it runs with `SERVER_ADDRESS=0.0.0.0` inside the private network and only the gateway is exposed.
 
-### 12. Get vendor by user id
+### 10. Get vendor by user id
 
 | | |
 |---|---|
-| Method & path | `GET /internal/v1/vendors/by-user/{userId}` |
-| Via gateway | — (blocked). Direct: `http://localhost:8082/internal/v1/vendors/by-user/{userId}` |
-| Access | Internal (`X-Internal-Token`). Called by product, inventory, order |
+| Method & path | `GET /internal/vendors/by-user/{userId}` |
+| Via gateway | — (blocked). Direct: `http://localhost:8082/internal/vendors/by-user/{userId}` |
+| Access | Internal (network only). Called by product, inventory, order |
 | Idempotent | yes. Callers may cache for 60 s and retry |
 
 **Request headers**
 
 | Header | Required | Value |
 |---|---|---|
-| `X-Internal-Token` | yes | Shared secret |
 | `X-Correlation-Id` | no | Propagated by the caller |
-| `X-User-Id` | no | Acting user (logging only) |
+| `X-User-Id` | no | Acting user, forwarded by the caller only when its request came from a gateway user (logging only) |
 
 **Path / query parameters**
 
@@ -1012,9 +944,8 @@ The gateway returns `404` for `/internal/**`. Call the service directly. `Intern
 **Request body** — none.
 
 **Processing flow**
-1. `InternalTokenFilter` checks the token (constant‑time compare).
-2. `VendorRepository.findByUserId(userId)` → empty → `404 VENDOR_NOT_FOUND`.
-3. Return `VendorMapper.toSummary` **in any status**. The caller decides (e.g. product-service rejects writes unless `APPROVED`).
+1. `VendorRepository.findByUserId(userId)` → empty → `404 VENDOR_NOT_FOUND`.
+2. Return `VendorMapper.toSummary` **in any status**. The caller decides (e.g. product-service rejects writes unless `APPROVED`).
 
 **Success response** — `200 OK`
 
@@ -1028,24 +959,22 @@ The gateway returns `404` for `/internal/**`. Call the service directly. `Intern
 | Status | Code | When |
 |---|---|---|
 | 400 | `VALIDATION_FAILED` | `userId` is not a UUID |
-| 401 | `INVALID_INTERNAL_TOKEN` | Missing/wrong `X-Internal-Token` |
 | 404 | `VENDOR_NOT_FOUND` | User has no vendor row |
 
 **curl example**
 
 ```bash
-curl -s http://localhost:8082/internal/v1/vendors/by-user/3f2b8c1e-5d4a-4e7b-9a10-6c2d8e4f1a22 \
-  -H "X-Internal-Token: change-me-local-only"
+curl -s http://localhost:8082/internal/vendors/by-user/3f2b8c1e-5d4a-4e7b-9a10-6c2d8e4f1a22
 ```
 
 ---
 
-### 13. Get vendors by ids (batch)
+### 11. Get vendors by ids (batch)
 
 | | |
 |---|---|
-| Method & path | `POST /internal/v1/vendors/batch` |
-| Via gateway | — (blocked). Direct: `http://localhost:8082/internal/v1/vendors/batch` |
+| Method & path | `POST /internal/vendors/batch` |
+| Via gateway | — (blocked). Direct: `http://localhost:8082/internal/vendors/batch` |
 | Access | Internal. Called by notification-service (`VENDOR → userId`), product-service (store names) |
 | Idempotent | yes (read‑only POST, safe to retry) |
 
@@ -1053,9 +982,9 @@ curl -s http://localhost:8082/internal/v1/vendors/by-user/3f2b8c1e-5d4a-4e7b-9a1
 
 | Header | Required | Value |
 |---|---|---|
-| `X-Internal-Token` | yes | Shared secret |
 | `Content-Type` | yes | `application/json` |
 | `X-Correlation-Id` | no | Propagated |
+| `X-User-Id` | no | Acting user, only when the caller's request came from a gateway user |
 
 **Path / query parameters** — none.
 
@@ -1088,13 +1017,11 @@ curl -s http://localhost:8082/internal/v1/vendors/by-user/3f2b8c1e-5d4a-4e7b-9a1
 | Status | Code | When |
 |---|---|---|
 | 400 | `VALIDATION_FAILED` | Empty list, more than 100 ids, or a non‑UUID entry |
-| 401 | `INVALID_INTERNAL_TOKEN` | Missing/wrong `X-Internal-Token` |
 
 **curl example**
 
 ```bash
-curl -s -X POST http://localhost:8082/internal/v1/vendors/batch \
-  -H "X-Internal-Token: change-me-local-only" \
+curl -s -X POST http://localhost:8082/internal/vendors/batch \
   -H "Content-Type: application/json" \
   -d '{"vendorIds":["5e8f2a7b-1c3d-4e9f-a0b1-c2d3e4f5a6b7","8d4c2b1a-9e7f-4a6b-b5c4-d3e2f1a0b9c8"]}'
 ```

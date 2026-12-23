@@ -10,12 +10,12 @@ vendor-service owns **vendor applications and store profiles**. A signed‑in us
 - The vendor application lifecycle: `PENDING → APPROVED / REJECTED`, `APPROVED ⇄ SUSPENDED`, and re‑application after rejection.
 - The store profile: store name, slug, description, business contact details, GSTIN, pickup address.
 - A full audit trail of every status change (`vendor_status_history`).
-- The public store directory (approved stores only, without private contact or tax details).
+- The store directory: approved stores without private contact or tax details for everyone, and every vendor with all fields for callers whose forwarded permissions include `vendors:read`.
 - The `userId → vendor` lookup used by product, inventory and order services for vendor‑scoped endpoints.
 
 **Not responsible for**
-- Roles and JWTs. user-service stores roles. vendor-service only **asks** it to grant `VENDOR`.
-- Products, stock and orders. product-service, inventory-service and order-service check `VendorStatus == APPROVED` themselves through `GET /internal/v1/vendors/by-user/{userId}`.
+- Roles and tokens. user-service stores roles, the api-gateway validates the Firebase ID token. vendor-service only **asks** user-service to grant `VENDOR`.
+- Products, stock and orders. product-service, inventory-service and order-service check `VendorStatus == APPROVED` themselves through `GET /internal/vendors/by-user/{userId}`.
 - Product visibility flags. product-service stores `vendor_active` on each product. vendor-service only calls the visibility endpoint.
 - Delivering notifications. notification-service builds and stores them.
 - Ratings, payouts and settlements (non‑goals in this phase). Public responses carry a rating placeholder.
@@ -25,11 +25,11 @@ vendor-service owns **vendor applications and store profiles**. A signed‑in us
 | Item | Value |
 |---|---|
 | Port | `8082` |
-| Database | `vendor_db` (MySQL 8.4, user `vendor_svc`) |
+| Database | Firestore, project `shopmcp.firebase.project-id` |
 | Base package | `com.shopmcp.vendor` |
-| Eureka name | `vendor-service` (callers use `lb://vendor-service`) |
-| Gateway prefixes | `/api/v1/vendors/**`, `/api/v1/admin/vendors/**` |
-| Internal prefix | `/internal/v1/vendors/**` (blocked by the gateway) |
+| Service URL | `http://localhost:8082`, bound to `127.0.0.1` (callers read it from their `shopmcp.services.vendor-service`) |
+| Gateway prefix | `/api/vendors/**` (no `/api/admin/**` paths) |
+| Internal prefix | `/internal/vendors/**` (blocked by the gateway, no token: reachable only on the private network) |
 | Owned enum | `VendorStatus` = `PENDING`, `APPROVED`, `REJECTED`, `SUSPENDED` |
 
 ## 4. Dependencies
@@ -38,89 +38,80 @@ vendor-service owns **vendor applications and store profiles**. A signed‑in us
 
 | Downstream | Endpoint | When | Failure handling |
 |---|---|---|---|
-| user-service | `POST /internal/v1/users/{userId}/roles` `{ "role": "VENDOR", "action": "GRANT" }` | Admin approves | Called **before** the DB update. Idempotent, so retried (max 2) on transient errors. Failure → `503 DOWNSTREAM_UNAVAILABLE` / `504 DOWNSTREAM_TIMEOUT`, vendor stays `PENDING` |
-| product-service | `PATCH /internal/v1/products/by-vendor/{vendorId}/visibility` `{ "vendorActive": false \| true }` | Admin suspends / reactivates | Called **before** the DB update. Idempotent (sets a flag), retried (max 2). Failure → 503/504, vendor status unchanged |
-| notification-service | `POST /internal/v1/notifications` | Apply, approve, reject, suspend, reactivate | Fire‑and‑forget after the DB commit. Never retried, never fails the request |
+| user-service | `POST /internal/users/{userId}/roles` `{ "role": "VENDOR", "action": "GRANT" }` | Admin approves | Called **before** the DB update. Idempotent, so retried (max 2) on transient errors. Failure → `503 DOWNSTREAM_UNAVAILABLE` / `504 DOWNSTREAM_TIMEOUT`, vendor stays `PENDING` |
+| product-service | `PATCH /internal/products/by-vendor/{vendorId}/visibility` `{ "vendorActive": false \| true }` | Admin suspends / reactivates | Called **before** the DB update. Idempotent (sets a flag), retried (max 2). Failure → 503/504, vendor status unchanged |
+| notification-service | `POST /internal/notifications` | Apply, approve, reject, suspend, reactivate | Fire‑and‑forget after the DB commit. Never retried, never fails the request |
 
 ### 4.2 Services that call this service
 
 | Caller | Endpoint | Why |
 |---|---|---|
-| product-service | `GET /internal/v1/vendors/by-user/{userId}` | Resolve the vendor (and check `APPROVED`) on vendor product writes |
-| product-service | `POST /internal/v1/vendors/batch` | Store names for product listings |
-| inventory-service | `GET /internal/v1/vendors/by-user/{userId}` | Ownership on vendor inventory endpoints |
-| order-service | `GET /internal/v1/vendors/by-user/{userId}` | Ownership on vendor order endpoints |
-| notification-service | `POST /internal/v1/vendors/batch` | Resolve `recipientType=VENDOR` → `userId` |
-| mcp-server | Public/admin API through the gateway with the user's JWT | Chat tools for browsing stores and admin vendor actions |
+| product-service | `GET /internal/vendors/by-user/{userId}` | Resolve the vendor (and check `APPROVED`) on vendor product writes |
+| product-service | `POST /internal/vendors/batch` | Store names for product listings |
+| inventory-service | `GET /internal/vendors/by-user/{userId}` | Ownership on vendor inventory endpoints |
+| order-service | `GET /internal/vendors/by-user/{userId}` | Ownership on vendor order endpoints |
+| notification-service | `POST /internal/vendors/batch` | Resolve `recipientType=VENDOR` → `userId` |
+| mcp-server | `/api/vendors/**` through the gateway with the user's Firebase ID token | Chat tools for browsing stores and vendor moderation actions |
 
 > **Cycle rule:** vendor-service always sends its own notifications with `recipientType: "USER"` (it already knows the `userId`). That way notification-service never has to call back into vendor-service for a notification that vendor-service started.
 
 ## 5. Configuration
 
+`src/main/resources/application.yml` holds literal values (no `${VAR:default}` placeholders):
+
 ```yaml
 server:
   port: 8082
+  address: 127.0.0.1
   shutdown: graceful
 
 spring:
   application:
     name: vendor-service
-  r2dbc:
-    url: r2dbc:mysql://${DB_HOST:localhost}:3306/vendor_db?serverZoneId=UTC
-    username: ${DB_USER:vendor_svc}
-    password: ${DB_PASSWORD:vendor_pwd}
-    pool:
-      initial-size: 5
-      max-size: 20
-      max-idle-time: 30m
-      validation-query: SELECT 1
-  flyway:
-    url: jdbc:mysql://${DB_HOST:localhost}:3306/vendor_db
-    user: ${DB_USER:vendor_svc}
-    password: ${DB_PASSWORD:vendor_pwd}
-    locations: classpath:db/migration
   jackson:
     default-property-inclusion: non_null
-  security:
-    oauth2:
-      resourceserver:
-        jwt:
-          jwk-set-uri: ${AUTH_JWKS_URI:http://localhost:8081/.well-known/jwks.json}
-
-eureka:
-  client:
-    service-url:
-      defaultZone: ${EUREKA_URL:http://localhost:8761/eureka}
 
 shopmcp:
-  security:
-    issuer: shopmcp-auth
-    audience: shopmcp-api
-    internal-token: ${INTERNAL_TOKEN:change-me-local-only}
-  vendor:
-    search-max-length: 100          # longest accepted ?search= value
-
-resilience4j:
-  circuitbreaker:
-    instances:
-      user:         { sliding-window-size: 20, failure-rate-threshold: 50, wait-duration-in-open-state: 30s }
-      product:      { sliding-window-size: 20, failure-rate-threshold: 50, wait-duration-in-open-state: 30s }
-      notification: { sliding-window-size: 20, failure-rate-threshold: 50, wait-duration-in-open-state: 30s }
+  firebase:
+    project-id: <vendor Firebase project id>
+    credentials-path: <service account JSON path, git-ignored>
+  services:
+    user-service: http://localhost:8081
+    product-service: http://localhost:8083
+    notification-service: http://localhost:8088
+  downstream:
+    timeout: 2s
 
 management:
-  endpoints.web.exposure.include: health,info,prometheus
-  endpoint.health.probes.enabled: true
+  endpoints:
+    web:
+      exposure:
+        include: health,info,prometheus
+  endpoint:
+    health:
+      probes:
+        enabled: true
+
+springdoc:
+  paths-to-exclude: /internal/**
+  swagger-ui:
+    path: /swagger-ui.html
 ```
 
-| Env variable | Default | Description |
+There is no JWT, JWKS, issuer/audience or internal-token setting: the api-gateway authenticates every request and vendor-service trusts the `X-User-*` headers it sets (§7 rule 14). `server.address: 127.0.0.1` is what protects `/internal/**`: only processes on the same machine (the gateway and the other services) can reach the port.
+
+Overrides use Spring relaxed binding of the property path (environment variable = path upper-cased, `.` → `_`, `-` removed):
+
+| Env variable | Property | Description |
 |---|---|---|
-| `DB_HOST` | `localhost` | MySQL host |
-| `DB_USER` | `vendor_svc` | DB user, granted only on `vendor_db` |
-| `DB_PASSWORD` | `vendor_pwd` | DB password (local only; inject a secret elsewhere) |
-| `AUTH_JWKS_URI` | `http://localhost:8081/.well-known/jwks.json` | JWKS URL of user-service (a real URL, not `lb://`) |
-| `EUREKA_URL` | `http://localhost:8761/eureka` | Eureka server |
-| `INTERNAL_TOKEN` | `change-me-local-only` | Shared secret for `/internal/**`, sent and checked |
-| `SPRING_PROFILES_ACTIVE` | `local` | `local` = console logs + seed data. Others = JSON logs |
+| `SERVER_PORT` | `server.port` | HTTP port (`8082`) |
+| `SERVER_ADDRESS` | `server.address` | Bind address. `127.0.0.1` locally; `0.0.0.0` inside a container / Kubernetes private network where only the gateway is exposed |
+| `SHOPMCP_FIREBASE_PROJECTID` | `shopmcp.firebase.project-id` | Firebase / Firestore project |
+| `SHOPMCP_FIREBASE_CREDENTIALSPATH` | `shopmcp.firebase.credentials-path` | Service-account JSON (git-ignored `secrets/` folder) |
+| `SHOPMCP_FIREBASE_EMULATORHOST` | `shopmcp.firebase.emulator-host` | Firestore emulator `host:port`. Not in the yml; unset = real Firestore |
+| `SHOPMCP_SERVICES_USERSERVICE` / `_PRODUCTSERVICE` / `_NOTIFICATIONSERVICE` | `shopmcp.services.*` | Base URLs of the downstream services |
+| `SHOPMCP_DOWNSTREAM_TIMEOUT` | `shopmcp.downstream.timeout` | Response timeout of downstream calls |
+| `SPRING_PROFILES_ACTIVE` | — | `local` = console logs + seed data. Others = JSON logs |
 
 ## 6. Package structure
 
@@ -128,12 +119,12 @@ management:
 vendor-service/src/main/java/com/shopmcp/vendor/
 ├── VendorServiceApplication.java
 ├── controller/
-│   ├── VendorController.java              # /api/v1/vendors (public list/detail, apply, me)
-│   ├── AdminVendorController.java         # /api/v1/admin/vendors (+ approve/reject/suspend/reactivate)
-│   └── InternalVendorController.java      # /internal/v1/vendors (by-user, batch)
+│   ├── VendorController.java              # /api/vendors (list/detail scoped by vendors:read, apply, me)
+│   ├── VendorModerationController.java    # /api/vendors/{vendorId}/approve|reject|suspend|reactivate
+│   └── InternalVendorController.java      # /internal/vendors (by-user, batch)
 ├── service/
 │   ├── VendorService.java                 # public reads, apply/re-apply, own profile, internal lookups
-│   ├── VendorAdminService.java            # admin reads and status transitions (orchestrates clients + TX)
+│   ├── VendorModerationService.java       # full-view reads and status transitions (orchestrates clients + TX)
 │   ├── VendorNotifier.java                # builds NotificationRequestDto, fire-and-forget
 │   └── SlugGenerator.java                 # "Acme Audio" → "acme-audio"
 ├── repository/
@@ -153,15 +144,15 @@ vendor-service/src/main/java/com/shopmcp/vendor/
 │   │   ├── VendorStatusReasonRequest.java # reject / suspend body
 │   │   └── VendorBatchRequest.java        # internal
 │   └── response/
-│       ├── VendorPublicResponse.java
+│       ├── VendorDetailResponse.java      # directory + moderation view; public part or all fields (+ status history)
 │       ├── VendorResponse.java            # owner view (GET/PUT /vendors/me, apply)
-│       ├── VendorAdminResponse.java       # admin view (+ status history)
 │       ├── VendorStatusHistoryResponse.java
 │       ├── PickupAddressResponse.java
 │       └── VendorSummaryResponse.java     # internal VendorSummaryDto shape
 ├── mapper/
 │   └── VendorMapper.java
 ├── client/
+│   ├── InternalWebClientFactory.java      # WebClient per downstream; forwards X-User-Id + X-Correlation-Id
 │   ├── UserClient.java
 │   ├── ProductClient.java
 │   ├── NotificationClient.java
@@ -179,10 +170,20 @@ vendor-service/src/main/java/com/shopmcp/vendor/
 │   ├── VendorNotActiveException.java
 │   └── LinkedUserNotFoundException.java
 ├── security/
-│   └── SecurityConfig.java
+│   ├── SecurityConfig.java                # permitAll, no method security
+│   ├── ShopSecurity.java                  # stateless chain, ProblemDetail 401/403, adds GatewayUserFilter
+│   ├── GatewayUserFilter.java             # X-User-* headers → GatewayAuthentication + permissions in the reactive context
+│   ├── GatewayAuthentication.java         # authenticated token, principal CurrentUser, authorities ROLE_<role>
+│   ├── GatewayPermissions.java            # reactive-context holder of the X-User-Permissions set
+│   ├── InternalHeaders.java               # X-User-Id, X-User-Email, X-User-Name, X-User-Roles, X-User-Permissions
+│   ├── CurrentUser.java                   # userId, email, name, roles, permissions
+│   └── CurrentUserResolver.java           # currentUser(), hasPermission(Permission)
 └── config/
-    ├── VendorProperties.java              # @ConfigurationProperties("shopmcp.vendor")
-    ├── WebClientConfig.java               # one WebClient per downstream from the common builder
+    ├── FirebaseProperties.java            # @ConfigurationProperties("shopmcp.firebase"): project-id, credentials-path, emulator-host
+    ├── ServiceUrls.java                   # @ConfigurationProperties("shopmcp.services")
+    ├── DownstreamProperties.java          # @ConfigurationProperties("shopmcp.downstream")
+    ├── ClockConfig.java
+    ├── WebSupportConfig.java
     └── OpenApiConfig.java
 ```
 
@@ -195,8 +196,8 @@ vendor-service/src/main/java/com/shopmcp/vendor/
 3. **Store names are unique, case‑ and accent‑insensitive** (collation `utf8mb4_0900_ai_ci`). The slug is derived from the store name and is unique too. A clash on either → `409 STORE_NAME_TAKEN`.
 4. **GSTIN** must match `^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$`. Input is trimmed and upper‑cased before validation.
 5. The **pickup address country is always `IN`**. Clients cannot set it.
-6. **Public endpoints only ever show `APPROVED` vendors** and never expose `businessEmail`, `businessPhone`, `gstin` or the street lines of the pickup address. A non‑approved or unknown id → `404 VENDOR_NOT_FOUND`.
-7. **`PUT /vendors/me` requires the `VENDOR` role and status `APPROVED`.** Otherwise `403 VENDOR_NOT_ACTIVE`. Changing the store name re‑checks uniqueness (excluding the vendor's own row) and regenerates the slug. The GSTIN is **not** editable after applying (it was verified at approval).
+6. **`GET /api/vendors[/{vendorId}]` is one endpoint with two views.** Without `vendors:read` in the forwarded permissions (anonymous callers included) it only shows `APPROVED` vendors and never exposes `businessEmail`, `businessPhone`, `gstin`, `status` or the street lines of the pickup address; a non‑approved or unknown id → `404 VENDOR_NOT_FOUND`, and `status` / `sort` are ignored. With `vendors:read` it shows every status, honours `status` and `sort`, and fills every field of `VendorDetailResponse` (detail adds `statusHistory`).
+7. **`PUT /vendors/me` needs status `APPROVED`.** The gateway rule `vendor-store-update` already requires `store:manage`; the service only checks the caller's own row, otherwise `403 VENDOR_NOT_ACTIVE`. Changing the store name re‑checks uniqueness (excluding the vendor's own row) and regenerates the slug. The GSTIN is **not** editable after applying (it was verified at approval).
 8. **Allowed transitions** (anything else → `409 INVALID_VENDOR_STATE`):
 
    | Action | From | To | Reason |
@@ -207,7 +208,7 @@ vendor-service/src/main/java/com/shopmcp/vendor/
    | suspend | `APPROVED` | `SUSPENDED` | required |
    | reactivate | `SUSPENDED` | `APPROVED` | — |
 
-9. **Every status change writes one `vendor_status_history` row** in the **same DB transaction** as the `vendors` update (`changed_by` = acting user id from the JWT).
+9. **Every status change writes one `vendor_status_history` row** in the **same DB transaction** as the `vendors` update (`changed_by` = acting user id from `X-User-Id`).
 10. **Never make an HTTP call inside a DB transaction.** For admin actions with a remote side effect, the remote (idempotent) call runs first, then the local transaction commits. A failure between the two leaves the system *closer to the admin's intended state*, and re‑running the same action is allowed (local status is unchanged) and converges. See [04-sequence-flows.md §3](04-sequence-flows.md#3-approve-vendor).
 11. **The `VENDOR` role is kept on suspension.** Other services block suspended vendors by checking `status == APPROVED`, which takes effect immediately, whereas a role change would only apply on the next token refresh.
 12. **Optimistic locking** (`version`) protects concurrent admin actions. A lost race → `409 INVALID_VENDOR_STATE`.
@@ -221,8 +222,8 @@ vendor-service/src/main/java/com/shopmcp/vendor/
     | Suspend | `VENDOR_SUSPENDED` | `USER` | `IN_APP`, `EMAIL` |
     | Reactivate | `VENDOR_APPROVED` (title "Your store is active again") | `USER` | `IN_APP`, `EMAIL` |
 
-14. **Admin endpoints are permission‑gated, not role‑gated.** `GET /admin/vendors[/{vendorId}]` needs `vendors:read`; approve / reject / suspend / reactivate need `vendors:manage` (`@PreAuthorize("hasAuthority('…')")` per method). System `ADMIN` holds every permission; custom roles hold a subset. Missing permission → `403 FORBIDDEN`. `approved_by` / `changed_by` store the acting user's id whatever role granted the permission. See [07-roles-and-permissions.md](../01-cross-cutting/07-roles-and-permissions.md).
-15. Internal `POST /internal/v1/vendors/batch` accepts at most 100 ids and silently omits unknown ones. Internal lookups return the vendor **in any status**. Callers decide what each status means.
+14. **Access is decided at the gateway, not in this service.** Rules: `catalog-public` (GET `/api/vendors`, `/api/vendors/*`, public; the service widens the view when `vendors:read` is forwarded), `vendor-apply` (POST `/api/vendors/apply`, `vendors:apply:own`), `vendor-application-read` (GET `/api/vendors/me`, `vendors:apply:own`), `vendor-store-update` (PUT `/api/vendors/me`, `store:manage`), `vendors-manage` (POST `/api/vendors/{vendorId}/approve|reject|suspend|reactivate`, `vendors:manage`). A missing permission → `403 FORBIDDEN` from the gateway. vendor-service has no `@PreAuthorize` or role checks and validates no token. `GatewayUserFilter` builds the `CurrentUser` from the headers the gateway sets (`X-User-Id`, `X-User-Email`, `X-User-Name`, `X-User-Roles`, `X-User-Permissions`); without `X-User-Id` the caller is anonymous and `apply` / `me` return `401 UNAUTHORIZED`. `X-User-Permissions` is read even without `X-User-Id`, so it alone widens the directory view; this is safe only because the gateway strips client-sent `X-User-*` headers and `server.address: 127.0.0.1` keeps the service off the public network. `approved_by` / `changed_by` store the acting user's id whatever role granted the permission. See [07-roles-and-permissions.md](../01-cross-cutting/07-roles-and-permissions.md).
+15. Internal `POST /internal/vendors/batch` accepts at most 100 ids and silently omits unknown ones. Internal lookups return the vendor **in any status**. Callers decide what each status means.
 
 ## 8. Scheduled jobs
 
@@ -234,7 +235,7 @@ None.
 |---|---|
 | INFO logs | `Vendor applied`, `Vendor approved`, `Vendor rejected`, `Vendor suspended`, `Vendor reactivated`, with `vendorId`, `userId`, `adminId` key‑values |
 | WARN logs | Downstream failure during approve/suspend/reactivate, notification send failure, optimistic‑lock conflict |
-| Never logged | `businessPhone` unmasked (`+91******3210`), full pickup address, `X-Internal-Token`, JWT |
+| Never logged | `businessPhone` unmasked (`+91******3210`), full pickup address, `Authorization` header |
 | Metrics | `vendor_applications_total`, `vendor_status_changes_total{to}`, WebClient latency per downstream, circuit breaker state |
 
 ## 10. Links

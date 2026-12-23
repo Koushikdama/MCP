@@ -6,31 +6,33 @@ Every service follows these rules. If a service doc conflicts with this file, **
 
 | Audience | Prefix | Example | Routed by gateway? |
 |---|---|---|---|
-| Public / customer | `/api/v1/<resource>` | `GET /api/v1/products` | ✅ |
-| Vendor‑scoped ("my store") | `/api/v1/vendor/<resource>` | `GET /api/v1/vendor/products` | ✅ |
-| Admin | `/api/v1/admin/<resource>` | `GET /api/v1/admin/users` | ✅ |
-| Internal (service‑to‑service) | `/internal/v1/<resource>` | `POST /internal/v1/inventory/reservations` | ❌ **blocked (404)** |
-| Infrastructure | `/actuator/**`, `/.well-known/jwks.json`, `/v3/api-docs`, `/swagger-ui.html` | | jwks only |
+| Public, customer and staff | `/api/<resource>` | `GET /api/products`, `GET /api/users` | ✅ |
+| Internal (service‑to‑service) | `/internal/<resource>` | `POST /internal/inventory/reservations` | ❌ **blocked (404)** |
+| Infrastructure | `/actuator/**`, `/v3/api-docs`, `/swagger-ui.html` | | ❌ (the gateway has its own `/actuator/health` and a Swagger UI that reads each service's docs through `/docs/<service>/v3/api-docs`) |
 
 Rules:
 - Plural nouns, kebab‑case: `/order-items`, not `/orderItems`.
-- The "current user" is `me`: `/api/v1/users/me`. Never pass your own `userId` in a URL. The service takes it from the JWT.
-- Actions that are not CRUD use a verb sub‑resource with `POST`: `/orders/{id}/cancel`, `/admin/vendors/{id}/approve`.
-- Version in the path (`/v1`). Breaking changes → `/v2`.
+- The "current user" is `me`: `/api/users/me`. Never pass your own `userId` in a URL. The service takes it from `X-User-Id`, which the gateway sets from the JWT's `sub`.
+- Actions that are not CRUD use a verb sub‑resource with `POST`: `/orders/{id}/cancel`, `/vendors/{id}/approve`.
+- **One endpoint per resource, no admin prefix.** Staff and customers call the same URL (`GET /api/orders`). Who may call it is decided only by the gateway's rule table ([02 §5.3](02-authentication-authorization.md#53-gateway-rule-table)); the service then scopes the data by the forwarded permissions (with `orders:read` every order, otherwise the caller's own). Staff‑only actions are sub‑resources of the same resource (`POST /api/orders/{id}/deliver`, `PATCH /api/products/{id}/status`).
+- **No role‑specific prefixes either.** A shop owner uses the same resources as everyone else: `POST /api/products` creates a product in the caller's store, `GET /api/products?vendorId=<own id>` lists the caller's products in any status, `GET /api/inventory` lists the caller's stock, and `GET /api/fulfilments` lists the caller's share of each order. These calls need `store:manage`, and the service scopes them to the caller's `APPROVED` vendor.
+- A different resource gets its own name, not a role prefix: a vendor's share of an order is a **fulfilment** (`/api/fulfilments`), not `/api/vendor/orders`.
+- No version segment in paths: public routes are `/api/<resource>` and internal routes are `/internal/<resource>`. A breaking change is made as a new resource or a new field, never as a `/v2` prefix.
 
 ### 1.1 Gateway path ownership (route table)
 
 | Path prefix | Service |
 |---|---|
-| `/api/v1/auth/**`, `/api/v1/users/**`, `/api/v1/admin/users/**`, `/api/v1/admin/roles/**`, `/api/v1/admin/permissions`, `/.well-known/jwks.json` | user-service |
-| `/api/v1/vendors/**`, `/api/v1/admin/vendors/**` | vendor-service |
-| `/api/v1/products/**`, `/api/v1/categories/**`, `/api/v1/vendor/products/**`, `/api/v1/admin/products/**`, `/api/v1/admin/categories/**` | product-service |
-| `/api/v1/vendor/inventory/**`, `/api/v1/admin/inventory/**` | inventory-service |
-| `/api/v1/cart/**` | cart-service |
-| `/api/v1/orders/**`, `/api/v1/vendor/orders/**`, `/api/v1/admin/orders/**` | order-service |
-| `/api/v1/payments/**`, `/api/v1/admin/payments/**` | payment-service |
-| `/api/v1/notifications/**` | notification-service |
-| `/api/v1/chat/**` | mcp-chat-client |
+| `/api/auth/**`, `/oauth2/**`, `/.well-known/oauth-authorization-server` | **api-gateway itself** (not routed; it calls user-service `/internal/auth/**`) |
+| `/api/users/**`, `/api/roles/**`, `/api/permissions` | user-service |
+| `/api/vendors/**` | vendor-service |
+| `/api/products/**`, `/api/categories/**` | product-service |
+| `/api/inventory/**` | inventory-service |
+| `/api/cart/**` | cart-service |
+| `/api/orders/**`, `/api/fulfilments/**` | order-service |
+| `/api/payments/**` | payment-service |
+| `/api/notifications/**` | notification-service |
+| `/api/chat/**` | mcp-chat-client |
 
 ## 2. HTTP methods & status codes
 
@@ -48,7 +50,7 @@ Rules:
 | 400 | Validation failure, malformed JSON |
 | 401 | Missing, invalid or expired token; bad credentials |
 | 402 | Payment declined |
-| 403 | Authenticated but not allowed (role or ownership) |
+| 403 | Authenticated but not allowed: no gateway rule grants the caller's permissions, or no rule matches the request |
 | 404 | Not found **or** exists but belongs to someone else (do not leak existence) |
 | 409 | Business conflict (duplicate email, insufficient stock, invalid state transition) |
 | 413 | Uploaded file too large |
@@ -65,12 +67,16 @@ Rules:
 
 | Header | Direction | Required | Purpose |
 |---|---|---|---|
-| `Authorization: Bearer <jwt>` | request | for non‑public endpoints | Access token |
+| `Authorization: Bearer <jwt>` | request | for non‑public endpoints | Access token. Validated only by the gateway; passed through to services, which ignore it |
 | `Content-Type: application/json` | request/response | yes (except multipart) | |
 | `X-Correlation-Id` | request & response | optional on request; always on response | Trace one request across all services. The gateway generates one if missing |
 | `Idempotency-Key` | request | **required** on `POST /orders/checkout` and `POST /orders/{id}/pay` | UUID chosen by the client; the same key returns the same result |
-| `X-Internal-Token` | internal request | required on `/internal/**` | Shared service secret. **The gateway strips it from external requests** |
-| `X-User-Id` | internal request | optional | The user on whose behalf an internal call is made (audit/logging only, never for authorization decisions on public APIs). The gateway strips it from external requests |
+| `X-User-Id` | gateway → service; service → service | set by the gateway on authenticated requests; forwarded on internal calls when there is a real user | The token's `sub`. Services build `CurrentUser` from it (no `X-User-Id` = anonymous → `401 UNAUTHORIZED` where a user is required) |
+| `X-User-Email` · `X-User-Name` | gateway → service | set by the gateway on authenticated requests when the claim exists | `email` / `name` claims, URL‑encoded UTF‑8 (a space becomes `+`) |
+| `X-User-Roles` | gateway → service | set by the gateway on authenticated requests | The `roles` claim, sorted and comma‑joined; services grant `ROLE_<role>` |
+| `X-User-Permissions` | gateway → service | set by the gateway on authenticated requests | The caller's effective permissions, sorted and comma‑joined (`orders:read,orders:read:own,…`). Services use it only to scope data |
+
+The gateway **strips all five `X-User-*` headers from every client request** and sets them itself, so a client cannot impersonate anyone. Services trust them without any check, so service ports must be reachable only from the gateway and other services. There is no `X-Internal-Token`. See [02 §5.4 Gateway trust model](02-authentication-authorization.md#54-gateway-trust-model).
 | `Location` | response | on 201 | URL of the created resource |
 | `Retry-After` | response | on 429 / 503 | Seconds to wait |
 
@@ -86,7 +92,7 @@ Rules:
 
 Request: `?page=0&size=20&sort=createdAt,desc` (page is 0‑based, default size 20, **max 100**; each endpoint documents which sort fields it allows, so arbitrary columns are rejected).
 
-Response — `PageResponse<T>` (from `shopmcp-common`):
+Response — `PageResponse<T>` (each service's own `dto/response/PageResponse`):
 ```json
 {
   "content": [ { "...": "..." } ],
@@ -102,7 +108,7 @@ Response — `PageResponse<T>` (from `shopmcp-common`):
 
 ### 4.2 Error response — RFC 9457 Problem Details
 
-Every error from every service uses this shape. `GlobalExceptionHandler` in `shopmcp-common` produces it.
+Every error from every service uses this shape. Each service's own `exception/GlobalExceptionHandler` produces it.
 
 ```json
 {
@@ -110,7 +116,7 @@ Every error from every service uses this shape. `GlobalExceptionHandler` in `sho
   "title": "Insufficient stock",
   "status": 409,
   "detail": "Only 2 unit(s) of 'Boat Airdopes 141' are available.",
-  "instance": "/api/v1/orders/checkout",
+  "instance": "/api/orders/checkout",
   "code": "INSUFFICIENT_STOCK",
   "traceId": "4bf92f3577b34da6a3ce929d0e0e4736",
   "correlationId": "c0a8012e-7f3a-4c1e-9a7a-2b1d5f0c9e11",
@@ -146,7 +152,7 @@ Every error from every service uses this shape. `GlobalExceptionHandler` in `sho
 | Enum | Values | Owner |
 |---|---|---|
 | `SystemRole` | `USER`, `VENDOR`, `ADMIN` (custom roles are data, names match `^[A-Z][A-Z0-9_]{2,39}$`) | user-service |
-| `Permission` | `users:read`, `users:manage`, `vendors:read`, `vendors:manage`, `categories:manage`, `products:read`, `products:moderate`, `inventory:read`, `orders:read`, `orders:manage`, `payments:read` (see [07](07-roles-and-permissions.md)) | shopmcp-common |
+| `Permission` | The `DELEGABLE` catalog ids: `users:read`, `users:manage`, `vendors:read`, `vendors:manage`, `categories:manage`, `products:read`, `products:moderate`, `inventory:read`, `orders:read`, `orders:manage`, `payments:read`. The full catalog, including `SYSTEM` and `OWN` ids, is in the gateway config (see [07](07-roles-and-permissions.md)) | gateway `shopmcp.gateway.access.permission-catalog`; each service's `security/Permission` |
 | `UserStatus` | `ACTIVE`, `DISABLED` | user-service |
 | `VendorStatus` | `PENDING`, `APPROVED`, `REJECTED`, `SUSPENDED` | vendor-service |
 | `ProductStatus` | `ACTIVE`, `INACTIVE` | product-service |
@@ -184,7 +190,7 @@ stateDiagram-v2
 
 ## 7. Idempotency
 
-- `POST /api/v1/orders/checkout` and `POST /api/v1/orders/{id}/pay` require `Idempotency-Key` (UUID).
+- `POST /api/orders/checkout` and `POST /api/orders/{id}/pay` require `Idempotency-Key` (UUID).
 - Same user + same key + same body → return the **original** response (status and body), with no new side effects.
 - Same key + different body → `422 IDEMPOTENCY_KEY_REUSED`.
 - Keys are kept for 24 hours.

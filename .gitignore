@@ -1,0 +1,13 @@
+target/
+secrets/
+.env
+*.iml
+.idea/
+.vscode/
+.DS_Store
+firebase-debug.log
+firestore-debug.log
+ui-debug.log
+api-gateway/src/main/resources/application.yml
+product-service/src/main/resources/application.yml
+user-service/src/main/resources/application.yml
