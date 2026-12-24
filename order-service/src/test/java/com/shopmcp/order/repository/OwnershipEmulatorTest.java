@@ -12,6 +12,7 @@ import com.shopmcp.order.exception.OrderNotFoundException;
 import com.shopmcp.order.mapper.FulfilmentMapper;
 import com.shopmcp.order.mapper.OrderMapper;
 import com.shopmcp.order.security.CurrentUser;
+import com.shopmcp.order.service.EarningCalculator;
 import com.shopmcp.order.service.FulfilmentFilter;
 import com.shopmcp.order.service.FulfilmentService;
 import com.shopmcp.order.service.OrderNotifier;
@@ -47,7 +48,8 @@ class OwnershipEmulatorTest {
         queries = new OrderQueryService(repository, orderMapper);
         stores = mock(StoreContextService.class);
         fulfilments = new FulfilmentService(repository, new FulfilmentRepository(firestore, fulfilmentDocuments),
-                stores, new OrderStateMachine(), new OrderNotifier(mock(NotificationClient.class)), orderMapper,
+                stores, new OrderStateMachine(), new EarningCalculator(TestData.orderProperties()),
+                new OrderNotifier(mock(NotificationClient.class)), orderMapper,
                 new FulfilmentMapper(orderMapper), TestData.CLOCK);
     }
 

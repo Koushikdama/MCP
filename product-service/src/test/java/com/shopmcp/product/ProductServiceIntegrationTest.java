@@ -2,12 +2,16 @@ package com.shopmcp.product;
 
 import static com.github.tomakehurst.wiremock.client.WireMock.aResponse;
 import static com.github.tomakehurst.wiremock.client.WireMock.deleteRequestedFor;
+import static com.github.tomakehurst.wiremock.client.WireMock.equalTo;
+import static com.github.tomakehurst.wiremock.client.WireMock.equalToJson;
 import static com.github.tomakehurst.wiremock.client.WireMock.get;
+import static com.github.tomakehurst.wiremock.client.WireMock.matchingJsonPath;
 import static com.github.tomakehurst.wiremock.client.WireMock.post;
 import static com.github.tomakehurst.wiremock.client.WireMock.postRequestedFor;
 import static com.github.tomakehurst.wiremock.client.WireMock.put;
 import static com.github.tomakehurst.wiremock.client.WireMock.putRequestedFor;
 import static com.github.tomakehurst.wiremock.client.WireMock.urlEqualTo;
+import static com.github.tomakehurst.wiremock.client.WireMock.urlPathEqualTo;
 import static com.github.tomakehurst.wiremock.client.WireMock.urlPathMatching;
 import static com.github.tomakehurst.wiremock.core.WireMockConfiguration.wireMockConfig;
 import static com.shopmcp.product.support.TestData.USER_A;
@@ -15,6 +19,7 @@ import static com.shopmcp.product.support.TestData.USER_B;
 import static com.shopmcp.product.support.TestData.VENDOR_A;
 import static com.shopmcp.product.support.TestData.VENDOR_B;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.awaitility.Awaitility.await;
 
 import com.github.tomakehurst.wiremock.WireMockServer;
 import com.github.tomakehurst.wiremock.client.ResponseDefinitionBuilder;
@@ -22,6 +27,7 @@ import com.shopmcp.product.security.SystemRole;
 import com.shopmcp.product.support.EmulatorSupport;
 import com.shopmcp.product.support.GatewayRequests;
 import com.shopmcp.product.support.TestData;
+import java.time.Duration;
 import java.util.Map;
 import java.util.function.Consumer;
 import org.junit.jupiter.api.AfterAll;
@@ -41,6 +47,7 @@ import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.web.reactive.server.WebTestClient;
 import org.springframework.util.MultiValueMap;
 import org.springframework.web.reactive.function.BodyInserters;
+import tools.jackson.databind.JsonNode;
 
 @EnabledIfEnvironmentVariable(named = EmulatorSupport.EMULATOR_HOST_VARIABLE, matches = ".+")
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
@@ -54,6 +61,11 @@ class ProductServiceIntegrationTest {
     private static final String STATUS_PATH = "/api/products/{id}/status";
     private static final String IMAGES_PATH = "/api/products/{id}/images";
     private static final String VENDOR_LISTING = "/api/products?vendorId={vendorId}&q=earbuds";
+    private static final String REVIEWS_PATH = "/api/products/{id}/reviews";
+    private static final String CUSTOMER = "44444444-4444-4444-8444-444444444444";
+    private static final String VENDOR_RATING = "/internal/vendors/" + VENDOR_A + "/rating";
+    private static final String NOTIFICATIONS = "/internal/notifications";
+    private static final String DELIVERIES = "/internal/orders/deliveries";
     private static final String INACTIVE_BODY = "{\"status\":\"INACTIVE\"}";
     private static final WireMockServer downstream = startDownstream();
 
@@ -66,6 +78,8 @@ class ProductServiceIntegrationTest {
         registry.add("shopmcp.firebase.emulator-host", EmulatorSupport::emulatorHost);
         registry.add("shopmcp.services.vendor-service", downstream::baseUrl);
         registry.add("shopmcp.services.inventory-service", downstream::baseUrl);
+        registry.add("shopmcp.services.order-service", downstream::baseUrl);
+        registry.add("shopmcp.services.notification-service", downstream::baseUrl);
         registry.add("shopmcp.github.api-base-url", downstream::baseUrl);
         registry.add("shopmcp.github.token", () -> "integration-test-token");
     }
@@ -92,6 +106,139 @@ class ProductServiceIntegrationTest {
         downstream.stubFor(put(urlPathMatching("/repos/.*/contents/products/.*")).willReturn(json(201, """
                 {"content":{"name":"i.jpg","path":"products/i.jpg","sha":"sha-1","size":8},"commit":{"sha":"c"}}
                 """)));
+        downstream.stubFor(put(urlEqualTo(VENDOR_RATING)).willReturn(aResponse().withStatus(204)));
+        downstream.stubFor(post(urlEqualTo(NOTIFICATIONS)).willReturn(aResponse().withStatus(202)));
+        downstream.stubFor(get(urlPathEqualTo(DELIVERIES)).willReturn(json(200, "{\"delivered\":false}")));
+        downstream.stubFor(get(urlPathEqualTo(DELIVERIES)).withQueryParam("userId", equalTo(CUSTOMER))
+                .willReturn(json(200, "{\"delivered\":true,\"deliveredAt\":\"2026-12-20T10:00:00Z\"}")));
+    }
+
+    @Test
+    void reviewLifecycleKeepsProductAndVendorRatingsRight() {
+        String productId = createProduct(createCategoryTree());
+        postReview(CUSTOMER, productId, 4).expectStatus().isCreated()
+                .expectHeader().location("/api/products/" + productId + "/reviews/me")
+                .expectBody().jsonPath("$.authorName").isEqualTo("Asha").jsonPath("$.status").isEqualTo("VISIBLE");
+        postReview(CUSTOMER, productId, 5).expectStatus().isEqualTo(409)
+                .expectBody().jsonPath(CODE).isEqualTo("REVIEW_ALREADY_EXISTS");
+        postReview("55555555-5555-4555-8555-555555555555", productId, 1).expectStatus().isForbidden()
+                .expectBody().jsonPath(CODE).isEqualTo("REVIEW_NOT_ALLOWED");
+        postReview(CUSTOMER, productId, 6).expectStatus().isBadRequest();
+        webTestClient.post().uri(REVIEWS_PATH, productId).headers(storeManager(USER_A))
+                .contentType(MediaType.APPLICATION_JSON).bodyValue("{\"rating\":5}").exchange()
+                .expectStatus().isForbidden()
+                .expectBody().jsonPath(CODE).isEqualTo("REVIEW_NOT_ALLOWED");
+        webTestClient.get().uri(REVIEWS_PATH + "/me", productId).exchange().expectStatus().isUnauthorized();
+
+        webTestClient.get().uri(REVIEWS_PATH, productId).exchange().expectStatus().isOk()
+                .expectBody()
+                .jsonPath("$.totalElements").isEqualTo(1)
+                .jsonPath("$.content[0].rating").isEqualTo(4)
+                .jsonPath("$.content[0].userId").doesNotExist()
+                .jsonPath("$.content[0].status").doesNotExist();
+        assertRating(productId, 4.0, 1);
+        await().atMost(Duration.ofSeconds(10)).untilAsserted(() -> {
+            downstream.verify(putRequestedFor(urlEqualTo(VENDOR_RATING))
+                    .withRequestBody(equalToJson("{\"average\":4.0,\"count\":1}")));
+            downstream.verify(postRequestedFor(urlEqualTo(NOTIFICATIONS))
+                    .withRequestBody(matchingJsonPath("$.type", equalTo("REVIEW_RECEIVED"))));
+        });
+
+        String reviewId = webTestClient.get().uri("/api/reviews").headers(storeManager(USER_A)).exchange()
+                .expectStatus().isOk()
+                .expectBody(JsonNode.class).returnResult().getResponseBody().at("/content/0/id").asString();
+        webTestClient.get().uri("/api/reviews").headers(storeManager(USER_B)).exchange()
+                .expectStatus().isOk().expectBody().jsonPath("$.totalElements").isEqualTo(0);
+        moderate(reviewId, "{\"status\":\"HIDDEN\"}").expectStatus().isBadRequest();
+        moderate(reviewId, "{\"status\":\"HIDDEN\",\"reason\":\"Abusive\"}").expectStatus().isOk();
+        assertRating(productId, 0.0, 0);
+
+        webTestClient.put().uri(REVIEWS_PATH + "/me", productId).headers(customer(CUSTOMER))
+                .contentType(MediaType.APPLICATION_JSON).bodyValue("{\"rating\":2}").exchange()
+                .expectStatus().isOk()
+                .expectBody().jsonPath("$.status").isEqualTo("HIDDEN").jsonPath("$.rating").isEqualTo(2);
+        deleteReview(productId).expectStatus().isEqualTo(409)
+                .expectBody().jsonPath(CODE).isEqualTo("REVIEW_HIDDEN");
+        assertRating(productId, 0.0, 0);
+        moderate(reviewId, "{\"status\":\"VISIBLE\"}").expectStatus().isOk();
+        assertRating(productId, 2.0, 1);
+        deleteReview(productId).expectStatus().isNoContent();
+        deleteReview(productId).expectStatus().isNotFound();
+        assertRating(productId, 0.0, 0);
+    }
+
+    @Test
+    void wishlistHidesUnavailableProductsAndBackInStockNotifiesOnce() {
+        String productId = createProduct(createCategoryTree());
+        saveToWishlist(productId).expectStatus().isCreated()
+                .expectBody().jsonPath("$.available").isEqualTo(true).jsonPath("$.inStock").isEqualTo(false);
+        saveToWishlist(productId).expectStatus().isOk();
+        saveToWishlist(TestData.PRODUCT_ID).expectStatus().isNotFound();
+
+        announceBackInStock(productId);
+        awaitBackInStock(productId);
+        announceBackInStock(productId);
+        webTestClient.get().uri("/api/wishlist").headers(customer(USER_B)).exchange()
+                .expectStatus().isOk().expectBody().jsonPath("$.totalElements").isEqualTo(0);
+
+        webTestClient.patch().uri(STATUS_PATH, productId).headers(storeManager(USER_A))
+                .contentType(MediaType.APPLICATION_JSON).bodyValue(INACTIVE_BODY).exchange()
+                .expectStatus().isOk();
+        webTestClient.get().uri("/api/wishlist").headers(customer(CUSTOMER)).exchange().expectStatus().isOk()
+                .expectBody()
+                .jsonPath("$.totalElements").isEqualTo(1)
+                .jsonPath("$.content[0].productName").isEqualTo("Acme Earbuds")
+                .jsonPath("$.content[0].available").isEqualTo(false)
+                .jsonPath("$.content[0].product").doesNotExist();
+        for (int attempt = 0; attempt < 2; attempt++) {
+            webTestClient.delete().uri("/api/wishlist/{id}", productId).headers(customer(CUSTOMER)).exchange()
+                    .expectStatus().isNoContent();
+        }
+        awaitBackInStock(productId);
+    }
+
+    private WebTestClient.ResponseSpec postReview(String userId, String productId, int rating) {
+        return webTestClient.post().uri(REVIEWS_PATH, productId).headers(customer(userId))
+                .contentType(MediaType.APPLICATION_JSON).bodyValue("{\"rating\":" + rating + "}").exchange();
+    }
+
+    private WebTestClient.ResponseSpec deleteReview(String productId) {
+        return webTestClient.delete().uri(REVIEWS_PATH + "/me", productId).headers(customer(CUSTOMER)).exchange();
+    }
+
+    private WebTestClient.ResponseSpec moderate(String reviewId, String body) {
+        return webTestClient.patch().uri("/api/reviews/{id}/status", reviewId)
+                .headers(admin().andThen(gateway("reviews:moderate")))
+                .contentType(MediaType.APPLICATION_JSON).bodyValue(body).exchange();
+    }
+
+    private void assertRating(String productId, double average, int count) {
+        webTestClient.get().uri(PRODUCT_PATH, productId).exchange().expectStatus().isOk()
+                .expectBody()
+                .jsonPath("$.ratingAverage").isEqualTo(average)
+                .jsonPath("$.ratingCount").isEqualTo(count);
+    }
+
+    private WebTestClient.ResponseSpec saveToWishlist(String productId) {
+        return webTestClient.put().uri("/api/wishlist/{id}", productId).headers(customer(CUSTOMER)).exchange();
+    }
+
+    private void announceBackInStock(String productId) {
+        webTestClient.post().uri("/internal/products/{id}/back-in-stock", productId).exchange()
+                .expectStatus().isAccepted();
+    }
+
+    private static void awaitBackInStock(String productId) {
+        await().atMost(Duration.ofSeconds(10)).untilAsserted(() -> downstream.verify(1,
+                postRequestedFor(urlEqualTo(NOTIFICATIONS))
+                        .withRequestBody(matchingJsonPath("$.type", equalTo("BACK_IN_STOCK")))
+                        .withRequestBody(matchingJsonPath("$.recipientId", equalTo(CUSTOMER)))
+                        .withRequestBody(matchingJsonPath("$.referenceId", equalTo(productId)))));
+    }
+
+    private static Consumer<HttpHeaders> customer(String userId) {
+        return GatewayRequests.user(userId, SystemRole.USER.name())
+                .andThen(GatewayRequests.profile("asha@example.com", "Asha Rao"));
     }
 
     @Test

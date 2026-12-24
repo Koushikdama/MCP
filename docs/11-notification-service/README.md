@@ -62,6 +62,11 @@ The three service calls are read‑only, so retries are allowed. Each downstream
 | inventory-service | `LOW_STOCK` | `VENDOR` |
 | order-service | `ORDER_PLACED`, `ORDER_CONFIRMED`, `PAYMENT_FAILED`, `ORDER_CANCELLED`, `ORDER_SHIPPED`, `ORDER_DELIVERED` | `USER` |
 | order-service | `NEW_ORDER_FOR_VENDOR` | `VENDOR` |
+| order-service | `RETURN_REQUESTED`, `PAYOUT_PAID` | `VENDOR` |
+| order-service | `RETURN_COMPLETED`, `RETURN_REJECTED`, `SUPPORT_REPLY`, `SUPPORT_CLOSED` | `USER` |
+| order-service | `SUPPORT_QUERY_RECEIVED` | `ADMINS` |
+| product-service | `REVIEW_RECEIVED` | `VENDOR` |
+| product-service | `BACK_IN_STOCK` | `USER` |
 | mcp-server | Public inbox endpoints through the gateway with the user's token (chat tools that read or mark notifications); the gateway forwards the caller as `X-User-*` headers | — |
 
 Callers send fire‑and‑forget (`.subscribe()` with `onErrorResume(log)`) and **never retry** this call, because it is not idempotent.
@@ -309,6 +314,15 @@ Defaults used when the caller omits `title` / `message`. Callers usually send a 
 | `VENDOR_REJECTED` | vendor | Vendor application not approved | Your application was not approved. See the reason on your vendor profile and re-apply. | `IN_APP`, `EMAIL` | `VENDOR` |
 | `VENDOR_SUSPENDED` | vendor | Your store is suspended | Your store has been suspended and your products are hidden. Contact support for details. | `IN_APP`, `EMAIL` | `VENDOR` |
 | `LOW_STOCK` | inventory | Low stock alert | One of your products is running low. Restock soon to avoid missing orders. | `IN_APP`, `EMAIL` | `PRODUCT` |
+| `REVIEW_RECEIVED` | product | New review | A customer reviewed one of your products. | `IN_APP` | `PRODUCT` |
+| `BACK_IN_STOCK` | product | Back in stock | A product on your wishlist is available again. | `IN_APP`, `EMAIL` | `PRODUCT` |
+| `RETURN_REQUESTED` | order | Return requested | A customer wants to return an item. Accept or reject it from your returns page. | `IN_APP`, `EMAIL` | `RETURN` |
+| `RETURN_COMPLETED` | order | Return accepted | Your return was accepted and the refund is on its way to your original payment method. | `IN_APP`, `EMAIL` | `RETURN` |
+| `RETURN_REJECTED` | order | Return not accepted | Your return was not accepted. See the reason on your returns page. | `IN_APP`, `EMAIL` | `RETURN` |
+| `SUPPORT_QUERY_RECEIVED` | order | Customer message | A customer is waiting for an answer. | `IN_APP` | `SUPPORT_QUERY` |
+| `SUPPORT_REPLY` | order | We replied to your message | There is a new reply to your message. | `IN_APP`, `EMAIL` | `SUPPORT_QUERY` |
+| `SUPPORT_CLOSED` | order | Your message was closed | Your message is now closed. Send a new one if you still need help. | `IN_APP` | `SUPPORT_QUERY` |
+| `PAYOUT_PAID` | order | Payout sent | A payout was recorded for your store. | `IN_APP`, `EMAIL` | `PAYOUT` |
 
 **Email layout** (all types)
 

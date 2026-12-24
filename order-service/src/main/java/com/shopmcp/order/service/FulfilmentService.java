@@ -1,6 +1,7 @@
 package com.shopmcp.order.service;
 
 import com.shopmcp.order.dto.request.ShipItemRequest;
+import com.shopmcp.order.dto.response.DeliveryStatusResponse;
 import com.shopmcp.order.dto.response.FulfilmentResponse;
 import com.shopmcp.order.dto.response.OrderResponse;
 import com.shopmcp.order.dto.response.PageResponse;
@@ -41,6 +42,7 @@ public class FulfilmentService {
     private final FulfilmentRepository fulfilmentRepository;
     private final StoreContextService storeContextService;
     private final OrderStateMachine stateMachine;
+    private final EarningCalculator earningCalculator;
     private final OrderNotifier notifier;
     private final OrderMapper orderMapper;
     private final FulfilmentMapper fulfilmentMapper;
@@ -48,12 +50,13 @@ public class FulfilmentService {
 
     public FulfilmentService(OrderRepository orderRepository, FulfilmentRepository fulfilmentRepository,
                              StoreContextService storeContextService, OrderStateMachine stateMachine,
-                             OrderNotifier notifier, OrderMapper orderMapper, FulfilmentMapper fulfilmentMapper,
-                             Clock clock) {
+                             EarningCalculator earningCalculator, OrderNotifier notifier, OrderMapper orderMapper,
+                             FulfilmentMapper fulfilmentMapper, Clock clock) {
         this.orderRepository = orderRepository;
         this.fulfilmentRepository = fulfilmentRepository;
         this.storeContextService = storeContextService;
         this.stateMachine = stateMachine;
+        this.earningCalculator = earningCalculator;
         this.notifier = notifier;
         this.orderMapper = orderMapper;
         this.fulfilmentMapper = fulfilmentMapper;
@@ -106,9 +109,15 @@ public class FulfilmentService {
                             .forEach(item -> item.deliver(now));
                     order.setDeliveredAt(now);
                     order.recordStatus(OrderStatus.DELIVERED, DELIVERED_REASON, actor, now);
-                })
+                }, earningCalculator::earningsOf)
                 .doOnNext(notifier::orderDelivered)
                 .map(orderMapper::toFullResponse);
+    }
+
+    public Mono<DeliveryStatusResponse> deliveryStatus(String userId, String productId) {
+        return fulfilmentRepository.findDelivered(userId, productId)
+                .map(fulfilment -> new DeliveryStatusResponse(true, fulfilment.deliveredAt()))
+                .defaultIfEmpty(new DeliveryStatusResponse(false, null));
     }
 
     public OrderStatus deriveStatus(List<OrderItem> items) {

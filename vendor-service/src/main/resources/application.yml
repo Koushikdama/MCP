@@ -18,7 +18,7 @@ shopmcp:
     product-service: http://localhost:8083
     notification-service: http://localhost:8088
   downstream:
-    timeout: 2s
+    timeout: 5s
 
 management:
   endpoints:

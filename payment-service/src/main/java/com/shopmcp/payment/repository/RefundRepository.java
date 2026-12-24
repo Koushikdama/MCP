@@ -92,7 +92,7 @@ public class RefundRepository {
             return Mono.empty();
         }
         Payment current = PaymentDocuments.fromSnapshot(paymentSnapshot);
-        if (!current.isFullyRefundableBy(refund.amount())) {
+        if (!current.isRefundableBy(refund.amount())) {
             return Mono.just(new RefundWriteResult.Rejected(current));
         }
         Payment refunded = current.refunded(refund.amount(), refund.createdAt());

@@ -8,6 +8,7 @@ import com.shopmcp.payment.dto.request.RefundPaymentRequest;
 import com.shopmcp.payment.entity.Payment;
 import com.shopmcp.payment.entity.PaymentMethod;
 import com.shopmcp.payment.entity.PaymentStatus;
+import com.shopmcp.payment.exception.RefundNotAllowedException;
 import com.shopmcp.payment.repository.PaymentInsertResult;
 import com.shopmcp.payment.repository.PaymentQueryRepository;
 import com.shopmcp.payment.repository.PaymentRepository;
@@ -36,6 +37,7 @@ import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.web.reactive.server.WebTestClient;
 import reactor.core.publisher.Flux;
+import reactor.core.publisher.Mono;
 import reactor.test.StepVerifier;
 
 @SpringBootTest(properties = {"shopmcp.payment.mock.latency=20ms", "shopmcp.payment.mock.slow-latency=50ms"})
@@ -186,7 +188,7 @@ class PaymentFirestoreIntegrationTest {
         String refundKey = "refund:" + orderId;
         String refundBody = refundBody("2647.00", refundKey);
 
-        postRefund(paymentId, refundBody("1000.00", refundKey)).expectStatus().isEqualTo(409)
+        postRefund(paymentId, refundBody("2647.01", refundKey)).expectStatus().isEqualTo(409)
                 .expectBody().jsonPath("$.code").isEqualTo("REFUND_NOT_ALLOWED");
 
         postRefund(paymentId, refundBody).expectStatus().isOk()
@@ -215,6 +217,25 @@ class PaymentFirestoreIntegrationTest {
                 .jsonPath("$.refunds[0].providerReference").value(reference ->
                         assertThat(String.valueOf(reference)).matches("^MOCKRF-[0-9A-HJKMNP-TV-Z]{6}$"))
                 .jsonPath("$.refunds[0].idempotencyKey").doesNotExist();
+    }
+
+    @Test
+    void partialRefundsNeverExceedThePayment() {
+        String paymentId = chargeId(Ids.newId(), USER_A, "100.00", "\"cardToken\":\"tok_visa\"");
+
+        postRefund(paymentId, refundBody("30.00", "refund:return:1" + paymentId)).expectStatus().isOk()
+                .expectBody().jsonPath("$.status").isEqualTo("SUCCEEDED");
+        Long recorded = Flux.range(0, CONCURRENT_CALLS)
+                .flatMap(attempt -> refundService.refund(paymentId, new RefundPaymentRequest(new BigDecimal("40.00"),
+                                REASON, "refund:return:c" + attempt + paymentId))
+                        .onErrorResume(RefundNotAllowedException.class, error -> Mono.empty()))
+                .count().block(TIMEOUT);
+        assertThat(recorded).isEqualTo(1);
+        postRefund(paymentId, refundBody("30.00", "refund:return:3" + paymentId)).expectStatus().isOk()
+                .expectBody().jsonPath("$.status").isEqualTo("REFUNDED");
+        get("/api/payments/" + paymentId, USER_A_CALLER).expectBody()
+                .jsonPath("$.refundedAmount").isEqualTo(100.0)
+                .jsonPath("$.refunds.length()").isEqualTo(3);
     }
 
     @Test

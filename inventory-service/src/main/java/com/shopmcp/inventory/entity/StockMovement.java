@@ -13,7 +13,7 @@ public record StockMovement(String id, String productId, String vendorId, StockM
     public static StockMovement of(InventoryItem after, StockMovementType type, int quantityDelta,
                                    int reservedDelta, MovementReference reference, String note,
                                    String performedBy) {
-        String id = reference.isKeyed() ? keyOf(reference.id(), after.productId(), type) : Ids.newId();
+        String id = reference.isKeyed() ? keyOf(reference.key(), after.productId(), type) : Ids.newId();
         return new StockMovement(id, after.productId(), after.vendorId(), type, quantityDelta, reservedDelta,
                 after.availableQuantity(), after.reservedQuantity(), reference.type(), reference.id(), note,
                 performedBy, after.updatedAt());

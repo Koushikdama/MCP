@@ -277,6 +277,12 @@ Legend: 🌐 public · 👤 an `OWN` permission every `USER` holds (shown where 
 | POST | `/api/products/{productId}/images` | 🏪 (own) |
 | DELETE | `/api/products/{productId}/images/{imageId}` | 🏪 (own) |
 | PATCH | `/api/products/{productId}/images/{imageId}/primary` | 🏪 (own) |
+| GET | `/api/products/{productId}/reviews` | 🌐 (visible reviews) |
+| POST | `/api/products/{productId}/reviews` | 👤 `reviews:write:own` (only a product the caller received) |
+| GET / PUT / DELETE | `/api/products/{productId}/reviews/me` | 👤 `reviews:write:own` (own) |
+| GET | `/api/reviews` | 🔑 `reviews:moderate` (all) **or** 🏪 (own store) |
+| PATCH | `/api/reviews/{reviewId}/status` | 🔑 `reviews:moderate` |
+| GET / PUT / DELETE | `/api/wishlist` · `/api/wishlist/{productId}` | 👤 `wishlist:manage:own` (own) |
 
 #### inventory-service
 | Method | Path | Access |
@@ -303,6 +309,20 @@ Legend: 🌐 public · 👤 an `OWN` permission every `USER` holds (shown where 
 | POST | `/api/orders/{orderId}/deliver` | 🔑 `orders:manage` |
 | GET | `/api/fulfilments` · `/api/fulfilments/{fulfilmentId}` | 🔑 `orders:read` (every store) **or** 🏪 (own store's items only) |
 | POST | `/api/fulfilments/{fulfilmentId}/ship` | 🏪 (own) |
+| GET | `/api/dashboard/store` | 🏪 (own) |
+| GET | `/api/dashboard/platform` | 🔑 any of `users:read`, `vendors:read`, `products:read`, `inventory:read`, `orders:read` (each section needs its own) |
+| POST | `/api/dashboard/search` | 🔑 `orders:read`, `users:read` or `vendors:read`, matching `type` |
+| POST | `/api/coupons/preview` | 👤 `orders:place:own` |
+| GET / POST / PUT | `/api/coupons` · `/api/coupons/{code}` | 🔑 `coupons:manage` |
+| POST | `/api/returns` · `/api/returns/{returnId}/cancel` | 👤 `orders:return:own` (own) |
+| GET | `/api/returns` · `/api/returns/{returnId}` | 👤 (own) **or** 🏪 (own store) **or** 🔑 `orders:read` (all) |
+| POST | `/api/returns/{returnId}/accept` · `/reject` | 🏪 (own store) **or** 🔑 `orders:manage` (not the caller's own return) |
+| GET / POST | `/api/support/queries` · `/{queryId}` · `/{queryId}/messages` | 👤 `support:write:own` (own) **or** 🔑 `support:manage` (all) |
+| POST | `/api/support/queries/{queryId}/close` | 🔑 `support:manage` |
+| GET | `/api/payouts/balance` | 🏪 (own) |
+| GET | `/api/payouts/balances` | 🔑 `payouts:read` |
+| GET | `/api/payouts` · `/api/payouts/{payoutId}` · `/api/payouts/earnings` | 🏪 (own) **or** 🔑 `payouts:read` (all) |
+| POST | `/api/payouts` | 🔑 `payouts:manage` (not the caller's own store) |
 
 #### payment-service
 | Method | Path | Access |
@@ -342,23 +362,43 @@ The source of truth is `shopmcp.gateway.access.rules` in `api-gateway/src/main/r
 | 10 | `vendor-store-update` | PUT | `/api/vendors/me` | `store:manage` |
 | 11 | `vendor-apply` | POST | `/api/vendors/apply` | `vendors:apply:own` |
 | 12 | `vendors-manage` | POST | `/api/vendors/*/approve`, `/api/vendors/*/reject`, `/api/vendors/*/suspend`, `/api/vendors/*/reactivate` | `vendors:manage` |
-| 13 | `catalog-public` | GET | `/api/products`, `/api/products/**`, `/api/categories`, `/api/categories/**`, `/api/vendors`, `/api/vendors/*` | `PUBLIC` |
-| 14 | `categories-manage` | POST, PUT, DELETE | `/api/categories`, `/api/categories/*` | `categories:manage` |
-| 15 | `product-create` | POST | `/api/products` | `store:manage` |
-| 16 | `product-update` | PUT | `/api/products/*` | `store:manage` |
-| 17 | `product-status` | PATCH | `/api/products/*/status` | `products:moderate`, `store:manage` |
-| 18 | `product-images` | any | `/api/products/*/images`, `/api/products/*/images/**` | `store:manage` |
-| 19 | `inventory-read` | GET | `/api/inventory`, `/api/inventory/*`, `/api/inventory/*/movements` | `inventory:read`, `store:manage` |
-| 20 | `inventory-write` | POST, PUT, PATCH | `/api/inventory/*/restock`, `/api/inventory/*/adjust`, `/api/inventory/*/threshold` | `store:manage` |
-| 21 | `cart` | any | `/api/cart`, `/api/cart/**` | `cart:manage:own` |
-| 22 | `orders-place` | POST | `/api/orders/checkout`, `/api/orders/*/pay` | `orders:place:own` |
-| 23 | `orders-read` | GET | `/api/orders`, `/api/orders/*` | `orders:read`, `orders:read:own` |
-| 24 | `orders-cancel` | POST | `/api/orders/*/cancel` | `orders:manage`, `orders:cancel:own` |
-| 25 | `orders-deliver` | POST | `/api/orders/*/deliver` | `orders:manage` |
-| 26 | `fulfilments-read` | GET | `/api/fulfilments`, `/api/fulfilments/*` | `orders:read`, `store:manage` |
-| 27 | `fulfilments-ship` | POST | `/api/fulfilments/*/ship` | `store:manage` |
-| 28 | `payments-read` | GET | `/api/payments`, `/api/payments/*` | `payments:read`, `payments:read:own` |
-| 29 | `notifications` | any | `/api/notifications`, `/api/notifications/**` | `notifications:manage:own` |
+| 13 | `reviews-own` | GET, PUT, DELETE | `/api/products/*/reviews/me` | `reviews:write:own` |
+| 14 | `reviews-write` | POST | `/api/products/*/reviews` | `reviews:write:own` |
+| 15 | `reviews-read` | GET | `/api/reviews` | `reviews:moderate`, `store:manage` |
+| 16 | `reviews-moderate` | PATCH | `/api/reviews/*/status` | `reviews:moderate` |
+| 17 | `wishlist` | GET, PUT, DELETE | `/api/wishlist`, `/api/wishlist/*` | `wishlist:manage:own` |
+| 18 | `catalog-public` | GET | `/api/products`, `/api/products/**`, `/api/categories`, `/api/categories/**`, `/api/vendors`, `/api/vendors/*` | `PUBLIC` |
+| 19 | `categories-manage` | POST, PUT, DELETE | `/api/categories`, `/api/categories/*` | `categories:manage` |
+| 20 | `catalog-search` | POST | `/api/products/search` | `PUBLIC` |
+| 21 | `product-create` | POST | `/api/products` | `store:manage` |
+| 22 | `product-update` | PUT | `/api/products/*` | `store:manage` |
+| 23 | `product-status` | PATCH | `/api/products/*/status` | `products:moderate`, `store:manage` |
+| 24 | `product-images` | any | `/api/products/*/images`, `/api/products/*/images/**` | `store:manage` |
+| 25 | `inventory-read` | GET | `/api/inventory`, `/api/inventory/*`, `/api/inventory/*/movements` | `inventory:read`, `store:manage` |
+| 26 | `inventory-write` | POST, PUT, PATCH | `/api/inventory/*/restock`, `/api/inventory/*/adjust`, `/api/inventory/*/threshold` | `store:manage` |
+| 27 | `cart` | any | `/api/cart`, `/api/cart/**` | `cart:manage:own` |
+| 28 | `orders-place` | POST | `/api/orders/checkout`, `/api/orders/*/pay` | `orders:place:own` |
+| 29 | `orders-read` | GET | `/api/orders`, `/api/orders/*` | `orders:read`, `orders:read:own` |
+| 30 | `orders-cancel` | POST | `/api/orders/*/cancel` | `orders:manage`, `orders:cancel:own` |
+| 31 | `orders-deliver` | POST | `/api/orders/*/deliver` | `orders:manage` |
+| 32 | `fulfilments-read` | GET | `/api/fulfilments`, `/api/fulfilments/*` | `orders:read`, `store:manage` |
+| 33 | `fulfilments-ship` | POST | `/api/fulfilments/*/ship` | `store:manage` |
+| 34 | `returns-request` | POST | `/api/returns`, `/api/returns/*/cancel` | `orders:return:own` |
+| 35 | `returns-read` | GET | `/api/returns`, `/api/returns/*` | `orders:return:own`, `orders:read`, `store:manage` |
+| 36 | `returns-decide` | POST | `/api/returns/*/accept`, `/api/returns/*/reject` | `orders:manage`, `store:manage` |
+| 37 | `coupons-preview` | POST | `/api/coupons/preview` | `orders:place:own` |
+| 38 | `coupons-manage` | GET, POST, PUT | `/api/coupons`, `/api/coupons/*` | `coupons:manage` |
+| 39 | `support-close` | POST | `/api/support/queries/*/close` | `support:manage` |
+| 40 | `support-queries` | GET, POST | `/api/support/queries`, `/api/support/queries/*`, `/api/support/queries/*/messages` | `support:write:own`, `support:manage` |
+| 41 | `payouts-balance` | GET | `/api/payouts/balance` | `store:manage` |
+| 42 | `payouts-balances` | GET | `/api/payouts/balances` | `payouts:read` |
+| 43 | `payouts-read` | GET | `/api/payouts`, `/api/payouts/*` | `payouts:read`, `store:manage` |
+| 44 | `payouts-record` | POST | `/api/payouts` | `payouts:manage` |
+| 45 | `dashboard-store` | GET | `/api/dashboard/store` | `store:manage` |
+| 46 | `dashboard-platform` | GET | `/api/dashboard/platform` | `users:read`, `vendors:read`, `products:read`, `inventory:read`, `orders:read` |
+| 47 | `dashboard-search` | POST | `/api/dashboard/search` | `users:read`, `vendors:read`, `orders:read` |
+| 48 | `payments-read` | GET | `/api/payments`, `/api/payments/*` | `payments:read`, `payments:read:own` |
+| 49 | `notifications` | any | `/api/notifications`, `/api/notifications/**` | `notifications:manage:own` |
 
 Notes:
 - The first three rules guard endpoints the **gateway serves itself** (§5.2, api-gateway); the rest guard proxied routes. The table does not distinguish the two.

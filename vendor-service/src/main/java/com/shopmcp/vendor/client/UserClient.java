@@ -25,7 +25,8 @@ public class UserClient {
 
     public UserClient(InternalWebClientFactory webClientFactory, ServiceUrls serviceUrls,
                       DownstreamGuard downstreamGuard, DownstreamProperties downstreamProperties) {
-        this.webClient = webClientFactory.create(serviceUrls.userService());
+        this.webClient = webClientFactory.create(serviceUrls.userService(),
+                downstreamProperties.responseTimeout());
         this.downstreamGuard = downstreamGuard;
         this.timeout = downstreamProperties.timeout();
     }

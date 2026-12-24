@@ -156,7 +156,7 @@ public class EmailLog implements Persistable<String> {
 
 | Enum | Values | Scope | Stored in |
 |---|---|---|---|
-| `NotificationType` | `WELCOME`, `ORDER_PLACED`, `ORDER_CONFIRMED`, `PAYMENT_FAILED`, `ORDER_CANCELLED`, `ORDER_SHIPPED`, `ORDER_DELIVERED`, `NEW_ORDER_FOR_VENDOR`, `VENDOR_APPLICATION_RECEIVED`, `VENDOR_APPROVED`, `VENDOR_REJECTED`, `VENDOR_SUSPENDED`, `LOW_STOCK` | Shared (do not rename) | `notifications.type` |
+| `NotificationType` | `WELCOME`, `ORDER_PLACED`, `ORDER_CONFIRMED`, `PAYMENT_FAILED`, `ORDER_CANCELLED`, `ORDER_SHIPPED`, `ORDER_DELIVERED`, `NEW_ORDER_FOR_VENDOR`, `VENDOR_APPLICATION_RECEIVED`, `VENDOR_APPROVED`, `VENDOR_REJECTED`, `VENDOR_SUSPENDED`, `LOW_STOCK`, `REVIEW_RECEIVED`, `BACK_IN_STOCK`, `RETURN_REQUESTED`, `RETURN_COMPLETED`, `RETURN_REJECTED`, `SUPPORT_QUERY_RECEIVED`, `SUPPORT_REPLY`, `SUPPORT_CLOSED`, `PAYOUT_PAID` | Shared (do not rename) | `notifications.type` |
 | `NotificationChannel` | `IN_APP`, `EMAIL` | Shared | request only |
 | `RecipientType` | `USER`, `VENDOR`, `ADMINS` | Shared | request only |
 | `EmailStatus` | `SENT_MOCK`, `FAILED` (`SENT` will be added with SMTP) | Local to this service | `email_logs.status` |

@@ -2,12 +2,16 @@ package com.shopmcp.vendor.service;
 
 import com.shopmcp.vendor.client.ProductClient;
 import com.shopmcp.vendor.client.UserClient;
+import com.shopmcp.vendor.dto.request.InternalVendorSearchRequest;
 import com.shopmcp.vendor.dto.response.PageResponse;
+import com.shopmcp.vendor.dto.response.VendorCountsResponse;
 import com.shopmcp.vendor.dto.response.VendorDetailResponse;
 import com.shopmcp.vendor.entity.Vendor;
 import com.shopmcp.vendor.entity.VendorStatus;
 import com.shopmcp.vendor.entity.VendorStatusHistory;
 import com.shopmcp.vendor.exception.InvalidVendorStateException;
+import com.shopmcp.vendor.exception.OwnStoreApprovalException;
+import com.shopmcp.vendor.exception.ValidationException;
 import com.shopmcp.vendor.exception.VendorNotFoundException;
 import com.shopmcp.vendor.exception.VendorVersionConflictException;
 import com.shopmcp.vendor.mapper.VendorMapper;
@@ -36,6 +40,9 @@ public class VendorModerationService {
 
     public static final String SORT_CREATED_AT = "createdAt";
     public static final String SORT_STORE_NAME = "storeName";
+    private static final String SORT = "sort";
+    private static final String CREATED_SORT_REQUIRED = "must sort by createdAt when a date range is set";
+    private static final SortQuery NEWEST_FIRST = new SortQuery(SORT_CREATED_AT, true);
     public static final SortQuery DEFAULT_SORT = new SortQuery(SORT_CREATED_AT, true);
 
     private static final Logger log = LoggerFactory.getLogger(VendorModerationService.class);
@@ -67,8 +74,39 @@ public class VendorModerationService {
 
     public Mono<PageResponse<VendorDetailResponse>> list(VendorStatus status, String search, PageQuery pageQuery,
                                                         SortQuery sort) {
-        VendorSearch criteria = new VendorSearch(Optional.ofNullable(status), SearchTokens.queryToken(search),
-                SORT_FIELDS.get(sort.field()), sort.descending());
+        return find(new VendorSearch(Optional.ofNullable(status), SearchTokens.queryToken(search),
+                SORT_FIELDS.get(sort.field()), sort.descending()), pageQuery);
+    }
+
+    public Mono<PageResponse<VendorDetailResponse>> search(InternalVendorSearchRequest request) {
+        return Mono.defer(() -> {
+            SortQuery sort = SortQuery.parse(request.sort(), SORT_FIELDS.keySet(), NEWEST_FIRST);
+            if (request.hasDateRange() && !SORT_CREATED_AT.equals(sort.field())) {
+                throw new ValidationException(SORT, CREATED_SORT_REQUIRED, request.sort());
+            }
+            return find(new VendorSearch(Optional.ofNullable(request.status()),
+                            SearchTokens.queryToken(request.search()), SORT_FIELDS.get(sort.field()),
+                            sort.descending(), request.createdFrom(), request.createdTo()),
+                    PageQuery.of(request.page(), request.size()));
+        });
+    }
+
+    public Mono<VendorCountsResponse> counts(Instant createdFrom, Instant createdTo) {
+        return Mono.zip(countByStatus(VendorStatus.PENDING), countByStatus(VendorStatus.APPROVED),
+                        countByStatus(VendorStatus.REJECTED), countByStatus(VendorStatus.SUSPENDED),
+                        vendorRepository.count(new VendorSearch(Optional.empty(), Optional.empty(),
+                                VendorSortField.CREATED_AT, true, createdFrom, createdTo)))
+                .map(counts -> new VendorCountsResponse(
+                        counts.getT1() + counts.getT2() + counts.getT3() + counts.getT4(), counts.getT1(),
+                        counts.getT2(), counts.getT3(), counts.getT4(), counts.getT5()));
+    }
+
+    private Mono<Long> countByStatus(VendorStatus status) {
+        return vendorRepository.count(new VendorSearch(Optional.of(status), Optional.empty(),
+                VendorSortField.CREATED_AT, true));
+    }
+
+    private Mono<PageResponse<VendorDetailResponse>> find(VendorSearch criteria, PageQuery pageQuery) {
         return Mono.zip(vendorRepository.search(criteria, pageQuery)
                                 .map(vendor -> VendorMapper.toDetail(vendor, List.of()))
                                 .collectList(),
@@ -83,7 +121,7 @@ public class VendorModerationService {
     }
 
     public Mono<VendorDetailResponse> approve(String vendorId, CurrentUser admin) {
-        return loadForTransition(vendorId, VendorStatus.PENDING, VendorStatus.APPROVED)
+        return loadForApproval(vendorId, VendorStatus.PENDING, admin)
                 .flatMap(vendor -> userClient.grantVendorRole(vendor.userId())
                         .doOnError(error -> logDownstreamFailure("approve", vendor, error))
                         .then(Mono.defer(() -> commitTransition(vendor, vendor.approve(admin.userId(), now()),
@@ -113,7 +151,7 @@ public class VendorModerationService {
     }
 
     public Mono<VendorDetailResponse> reactivate(String vendorId, CurrentUser admin) {
-        return loadForTransition(vendorId, VendorStatus.SUSPENDED, VendorStatus.APPROVED)
+        return loadForApproval(vendorId, VendorStatus.SUSPENDED, admin)
                 .flatMap(vendor -> productClient.setVendorVisibility(vendor.id(), true)
                         .doOnError(error -> logDownstreamFailure("reactivate", vendor, error))
                         .then(Mono.defer(() -> commitTransition(vendor, vendor.reactivate(now()), null, admin))))
@@ -125,6 +163,13 @@ public class VendorModerationService {
     private Mono<Vendor> findVendor(String vendorId) {
         return vendorRepository.findById(vendorId)
                 .switchIfEmpty(Mono.error(VendorNotFoundException::byId));
+    }
+
+    private Mono<Vendor> loadForApproval(String vendorId, VendorStatus required, CurrentUser admin) {
+        return loadForTransition(vendorId, required, VendorStatus.APPROVED)
+                .flatMap(vendor -> vendor.userId().equals(admin.userId())
+                        ? Mono.error(new OwnStoreApprovalException())
+                        : Mono.just(vendor));
     }
 
     private Mono<Vendor> loadForTransition(String vendorId, VendorStatus required, VendorStatus target) {

@@ -10,7 +10,7 @@ Inventory-service is the **single source of truth for stock**. It keeps one inve
 - Inventory records (`available`, `reserved`, low‑stock threshold) — one per product.
 - Stock reservations for orders: reserve → commit (payment succeeded) or release (failure, cancel, timeout).
 - Expiry of abandoned reservations (safety net behind order-service's own 15‑minute expiry).
-- Stock returns after a confirmed order is cancelled.
+- Stock returns after a confirmed order is cancelled, and partial returns after delivery.
 - The stock movement audit log (who changed what, when, and why).
 - Store stock management for shop owners (`store:manage`): restock, absolute adjustment, low‑stock threshold, on their own store only.
 - Low‑stock detection and the `LOW_STOCK` notification trigger (at most once per dip below the threshold).
@@ -47,10 +47,11 @@ Inventory-service is the **single source of truth for stock**. It keeps one inve
 |---|---|---|---|
 | vendor-service | `GET /internal/vendors/by-user/{userId}` | Resolve the caller's own store (`vendorId`) and check it is `APPROVED` (own-store callers only: every write, and reads without `inventory:read`). Cached 60 s per `userId` | `503 DOWNSTREAM_UNAVAILABLE` (own-store callers only). Retried (idempotent GET) |
 | notification-service | `POST /internal/notifications` | `LOW_STOCK` to the vendor | Fire‑and‑forget. Failure is logged at `WARN`, never fails the business request. No retry |
+| product-service | `POST /internal/products/{productId}/back-in-stock` | Available stock went from 0 to more than 0 | Fire‑and‑forget after commit. Retried on transient errors, then logged at `WARN` |
 
 > Outgoing calls (`InternalWebClientFactory`) send `X-Correlation-Id` and, only when the request came from a gateway user (`GatewayAuthentication`), that user's `X-User-Id`. They send no token.
 
-> Inventory-service **never** calls product-service. The architecture allows only `inventory → vendor` and `inventory → notification`, which keeps the `product → inventory` call (create record on product creation) free of cycles.
+> The call to product-service runs in the background after the transaction, and product-service answers `202` without calling back. No request therefore waits on a `product → inventory → product` cycle.
 
 ### 4.2 Services that call this service
 
@@ -62,7 +63,7 @@ Inventory-service is the **single source of truth for stock**. It keeps one inve
 | order-service | `POST /internal/inventory/reservations` | Checkout |
 | order-service | `POST /internal/inventory/reservations/{id}/commit` | Payment succeeded |
 | order-service | `POST /internal/inventory/reservations/{id}/release` | Payment window expired, user/admin cancel before payment, checkout compensation |
-| order-service | `POST /internal/inventory/returns` | Cancel of a `CONFIRMED` order |
+| order-service | `POST /internal/inventory/returns` | Cancel of a `CONFIRMED` order; a return after delivery (with `returnId`) |
 | api-gateway | `/api/inventory/**` | Reads (gateway rule `inventory-read`): `inventory:read` holders (system `ADMIN` or a custom role) see every store, `store:manage` holders (approved shop owners) see their own. Writes (gateway rule `inventory-write`): `store:manage`, own store only. Also via mcp-server tools |
 
 ## 5. Configuration
@@ -89,6 +90,7 @@ shopmcp:
   services:
     vendor-service: http://localhost:8082
     notification-service: http://localhost:8088
+    product-service: http://localhost:8083
   inventory:
     max-stock-per-product: 1000000        # upper bound for available after restock/adjust
     default-low-stock-threshold: 5
@@ -234,7 +236,7 @@ src/main/resources/
 8. **Commit** is idempotent (`COMMITTED` → 200). Commit on `RELEASED`/`EXPIRED` → `409 RESERVATION_NOT_ACTIVE`.
 9. **Release** is idempotent (`RELEASED`/`EXPIRED` → 200, unchanged). Release on `COMMITTED` → `409 RESERVATION_NOT_ACTIVE` and **no stock change**: the goods are sold, so the caller must use **returns** instead. This also tells order-service's expiry job that payment won a race.
 10. A `RESERVED` reservation can still be committed after `expires_at` until the expiry job picks it up (`expires_at + 5 min` grace). order-service owns the payment deadline; inventory's job is only a safety net.
-11. **Returns** are accepted only for a `COMMITTED` reservation of the same `orderId`, only for products in that reservation and never more than the reserved quantity. Each product is returned at most once per order (unique movement key `(reference_id = orderId, product_id, type = RETURN)`).
+11. **Returns** are accepted only for a `COMMITTED` reservation of the same `orderId`, only for products in that reservation and never more than the reserved quantity. Without `returnId` each product is returned at most once per order. With `returnId` it is returned at most once per `returnId`, and the total of all returns never exceeds the reserved quantity (`returnedQuantities` on the reservation, updated in the same transaction).
 12. **Every stock change writes exactly one stock movement per product** in the same transaction. Movements are never updated or deleted.
 13. **Shop owners see and change only their own store.** A caller without `inventory:read` is scoped to their own `vendorId`; a product of another store returns `404 INVENTORY_NOT_FOUND` (never 403). Writes are always own-store, even for a caller who also holds `inventory:read`. The vendor must be `APPROVED`, else `403 VENDOR_NOT_ACTIVE`.
 14. **Restock** adds `1..100000` units; **adjust** sets `available` to an absolute value `0..1,000,000` with a mandatory reason; a restock that would push available above `max-stock-per-product` (1,000,000) → `400 INVALID_STOCK_ADJUSTMENT`. Adjusting to the current value is rejected with `400 INVALID_STOCK_ADJUSTMENT` (nothing to record). Reserved quantity is never changed by shop owners.
@@ -242,6 +244,7 @@ src/main/resources/
 16. Low‑stock evaluation runs after **commit, adjust, restock and threshold change**. Increases (release, expiry, return) only reset the flag. Reserve does not evaluate (the hold may be released).
 17. Inventory stores no product names. List responses carry `productId`; clients combine them with product data from product-service (`GET /api/products`). See [03-api-endpoints.md §1](03-api-endpoints.md).
 18. **No role-specific endpoints; access checks live in the api-gateway.** One set of endpoints under `/api/inventory`. Gateway rule `inventory-read` (`GET /api/inventory`, `/api/inventory/*`, `/api/inventory/*/movements`) needs `inventory:read` or `store:manage`; gateway rule `inventory-write` (`POST …/restock`, `PUT …/adjust`, `PATCH …/threshold`) needs `store:manage`. System `ADMIN` holds every delegable permission; a custom role such as `CATALOG_MANAGER` may hold `inventory:read`; approved shop owners hold `store:manage`. The service has no method security and no role checks: it reads the caller's permissions from the gateway-set `X-User-Permissions` (only together with `X-User-Id`; no `X-User-Id` → `401 UNAUTHORIZED`) to pick the scope. The service validates no token itself. `inventory:read` → every store (it wins when the caller holds both); otherwise `store:manage` → own store; neither → `403 FORBIDDEN`. There is no cross‑store stock write. See [07-roles-and-permissions.md](../01-cross-cutting/07-roles-and-permissions.md).
+19. **Back in stock:** when restock, adjust, release, expiry or a return takes `available` from 0 to more than 0, product-service is told once per product after the transaction commits. A failed call never fails the request.
 
 ## 8. Scheduled jobs
 

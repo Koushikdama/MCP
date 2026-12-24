@@ -21,15 +21,19 @@ public class StockMovementRepository {
     }
 
     public Flux<StockMovement> find(String productId, String vendorId, MovementFilter filter, PageQuery page) {
-        Query query = filtered(productId, vendorId, filter)
-                .orderBy(StockMovementDocuments.CREATED_AT, Query.Direction.DESCENDING)
+        Query query = newestFirst(productId, vendorId, filter)
                 .offset(page.offset())
                 .limit(page.size());
         return FirestoreReactive.documents(query).map(StockMovementDocuments::fromSnapshot);
     }
 
     public Mono<Long> count(String productId, String vendorId, MovementFilter filter) {
-        return FirestoreReactive.count(filtered(productId, vendorId, filter));
+        return FirestoreReactive.count(newestFirst(productId, vendorId, filter));
+    }
+
+    private Query newestFirst(String productId, String vendorId, MovementFilter filter) {
+        return filtered(productId, vendorId, filter)
+                .orderBy(StockMovementDocuments.CREATED_AT, Query.Direction.DESCENDING);
     }
 
     private Query filtered(String productId, String vendorId, MovementFilter filter) {

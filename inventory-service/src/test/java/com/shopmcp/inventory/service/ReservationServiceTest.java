@@ -17,6 +17,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.shopmcp.inventory.client.NotificationClient;
+import com.shopmcp.inventory.client.ProductClient;
 import com.shopmcp.inventory.client.dto.NotificationRequestDto;
 import com.shopmcp.inventory.dto.request.CreateReservationRequest;
 import com.shopmcp.inventory.dto.request.StockItemRequest;
@@ -63,6 +64,9 @@ class ReservationServiceTest {
     @Mock
     private NotificationClient notificationClient;
 
+    @Mock
+    private ProductClient productClient;
+
     private SimpleMeterRegistry meterRegistry;
     private ReservationService service;
 
@@ -70,6 +74,7 @@ class ReservationServiceTest {
     void setUp() {
         meterRegistry = new SimpleMeterRegistry();
         service = new ReservationService(runner, reservations, new LowStockService(notificationClient),
+                new BackInStockService(productClient),
                 Fixtures.properties(), Fixtures.CLOCK, meterRegistry);
     }
 

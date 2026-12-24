@@ -4,13 +4,13 @@
 
 | Route id | Predicates (Path) | Target | Timeout | Rate limit key | Notes |
 |---|---|---|---|---|---|
-| `users` | `/api/users`, `/api/users/**`, `/api/roles`, `/api/roles/**`, `/api/permissions` | `lb://user-service` | 5 s | user | Profile, user management, role management (`roles:manage`) |
-| `vendors` | `/api/vendors`, `/api/vendors/**` | `lb://vendor-service` | 5 s | user/IP | GET list/detail public; approve/reject/suspend/reactivate need `vendors:manage` |
+| `users` | `/api/users`, `/api/users/**`, `/api/roles`, `/api/roles/**`, `/api/permissions` | `lb://user-service` | 15 s | user | Profile, user management, role management (`roles:manage`) |
+| `vendors` | `/api/vendors`, `/api/vendors/**` | `lb://vendor-service` | 15 s | user/IP | GET list/detail public; approve/reject/suspend/reactivate need `vendors:manage` |
 | `product-images` | `/api/products/*/images`, `/api/products/*/images/**` | `lb://product-service` | 30 s | user | Request size ≤ 3 MB (image upload) |
-| `products` | `/api/products`, `/api/products/**`, `/api/categories`, `/api/categories/**` | `lb://product-service` | 5 s | user/IP | GET products/categories public |
-| `inventory` | `/api/inventory`, `/api/inventory/**` | `lb://inventory-service` | 5 s | user | |
-| `cart` | `/api/cart/**` | `lb://cart-service` | 5 s | user | |
-| `orders` | `/api/orders`, `/api/orders/**`, `/api/fulfilments`, `/api/fulfilments/**` | `lb://order-service` | 15 s | user | Checkout/pay call several services |
+| `products` | `/api/products`, `/api/products/**`, `/api/categories`, `/api/categories/**`, `/api/reviews/**`, `/api/wishlist/**` | `lb://product-service` | 15 s | user/IP | GET products/categories public |
+| `inventory` | `/api/inventory`, `/api/inventory/**` | `lb://inventory-service` | 15 s | user | |
+| `cart` | `/api/cart/**` | `lb://cart-service` | 15 s | user | |
+| `orders` | `/api/orders`, `/api/orders/**`, `/api/fulfilments`, `/api/fulfilments/**`, `/api/dashboard/**`, `/api/returns/**`, `/api/coupons/**`, `/api/payouts/**`, `/api/support/**` | `lb://order-service` | 30 s | user | Checkout/pay call several services |
 | `payments` | `/api/payments`, `/api/payments/**` | `lb://payment-service` | 5 s | user | |
 | `notifications` | `/api/notifications/**` | `lb://notification-service` | 5 s | user | |
 | `chat` | `/api/chat/**` | `lb://mcp-chat-client` | **120 s** | user (20/min) | LLM + tool calls are slow; SSE streaming |
@@ -72,8 +72,8 @@ spring:
               args: { maxSize: 3MB }
         - id: orders
           uri: lb://order-service
-          predicates: [ "Path=/api/orders,/api/orders/**,/api/fulfilments,/api/fulfilments/**" ]
-          metadata: { response-timeout: 15000 }
+          predicates: [ "Path=/api/orders,/api/orders/**,/api/fulfilments,/api/fulfilments/**,/api/dashboard/**,/api/returns/**,/api/coupons/**,/api/payouts/**,/api/support/**" ]
+          metadata: { response-timeout: 30000 }
           filters:
             - name: CircuitBreaker
               args: { name: orderCb, fallbackUri: forward:/fallback/order-service }

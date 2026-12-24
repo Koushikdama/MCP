@@ -134,6 +134,12 @@ public class UserRepository {
         if (query.status() != null) {
             base = base.whereEqualTo(STATUS, query.status().name());
         }
+        if (query.createdFrom() != null) {
+            base = base.whereGreaterThanOrEqualTo(CREATED_AT, FirestoreValues.timestamp(query.createdFrom()));
+        }
+        if (query.createdTo() != null) {
+            base = base.whereLessThan(CREATED_AT, FirestoreValues.timestamp(query.createdTo()));
+        }
         if (query.role() != null && query.searchToken() != null) {
             return base.whereArrayContains(ROLE_SEARCH_TOKENS, roleSearchToken(query.role(), query.searchToken()));
         }

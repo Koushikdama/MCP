@@ -9,6 +9,7 @@ import com.google.cloud.firestore.Firestore;
 import com.google.cloud.firestore.FirestoreException;
 import com.google.cloud.firestore.Query;
 import com.google.cloud.firestore.Transaction;
+import com.shopmcp.vendor.entity.StoreRating;
 import com.shopmcp.vendor.entity.Vendor;
 import com.shopmcp.vendor.entity.VendorStatusHistory;
 import com.shopmcp.vendor.exception.DuplicateVendorKeyException;
@@ -104,10 +105,21 @@ public class VendorRepository {
         return save(vendor, List.of(history));
     }
 
+    public Mono<Boolean> updateRating(String vendorId, StoreRating rating) {
+        DocumentReference reference = vendors().document(vendorId);
+        return FirestoreReactive.transaction(firestore, transaction ->
+                FirestoreReactive.mono(() -> transaction.get(reference))
+                        .map(snapshot -> {
+                            if (snapshot.exists()) {
+                                transaction.update(reference, VendorDocuments.ratingDocument(rating));
+                            }
+                            return snapshot.exists();
+                        }));
+    }
+
     private Mono<Vendor> save(Vendor vendor, List<VendorStatusHistory> history) {
         DocumentReference vendorReference = vendors().document(vendor.id());
         List<Guard> guards = profileGuards(vendor);
-        Vendor saved = vendor.withVersion(vendor.version() + 1);
         List<DocumentReference> reads = new ArrayList<>();
         reads.add(vendorReference);
         reads.addAll(List.of(references(guards)));
@@ -119,6 +131,8 @@ public class VendorRepository {
                                     || FirestoreValues.longValue(current, VendorFields.VERSION) != vendor.version()) {
                                 return Mono.error(new VendorVersionConflictException());
                             }
+                            Vendor saved = vendor.withVersion(vendor.version() + 1)
+                                    .withRating(VendorDocuments.rating(current));
                             List<DocumentSnapshot> guardSnapshots = snapshots.subList(FIRST_GUARD_INDEX,
                                     snapshots.size());
                             return firstHeldByOther(guards, guardSnapshots, vendor.id())
@@ -163,6 +177,13 @@ public class VendorRepository {
         Optional<String> status = search.status().map(Enum::name);
         if (status.isPresent()) {
             query = query.whereEqualTo(VendorFields.STATUS, status.get());
+        }
+        if (search.createdFrom() != null) {
+            query = query.whereGreaterThanOrEqualTo(VendorFields.CREATED_AT,
+                    FirestoreValues.timestamp(search.createdFrom()));
+        }
+        if (search.createdTo() != null) {
+            query = query.whereLessThan(VendorFields.CREATED_AT, FirestoreValues.timestamp(search.createdTo()));
         }
         if (search.searchToken().isPresent()) {
             query = query.whereArrayContains(VendorFields.SEARCH_TOKENS, search.searchToken().get());

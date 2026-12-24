@@ -20,6 +20,7 @@ import static org.mockito.Mockito.when;
 
 import com.shopmcp.cart.client.InventoryClient;
 import com.shopmcp.cart.client.ProductClient;
+import com.shopmcp.cart.client.VendorClient;
 import com.shopmcp.cart.client.dto.AvailabilityDto;
 import com.shopmcp.cart.client.dto.ProductSnapshotDto;
 import com.shopmcp.cart.config.CartProperties;
@@ -65,13 +66,16 @@ class CartServiceTest {
     private ProductClient productClient;
     @Mock
     private InventoryClient inventoryClient;
+    @Mock
+    private VendorClient vendorClient;
 
     private final AtomicReference<Cart> stored = new AtomicReference<>();
     private CartService cartService;
 
     @BeforeEach
     void setUp() {
-        cartService = new CartService(cartRepository, productClient, inventoryClient, PROPERTIES,
+        cartService = new CartService(cartRepository, productClient, inventoryClient,
+                new OwnProductPolicy(vendorClient), PROPERTIES,
                 Clock.fixed(NOW, ZoneOffset.UTC));
     }
 

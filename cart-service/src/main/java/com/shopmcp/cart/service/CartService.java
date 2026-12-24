@@ -35,14 +35,16 @@ public class CartService {
     private final CartRepository cartRepository;
     private final ProductClient productClient;
     private final InventoryClient inventoryClient;
+    private final OwnProductPolicy ownProductPolicy;
     private final CartProperties properties;
     private final Clock clock;
 
     public CartService(CartRepository cartRepository, ProductClient productClient, InventoryClient inventoryClient,
-                       CartProperties properties, Clock clock) {
+                       OwnProductPolicy ownProductPolicy, CartProperties properties, Clock clock) {
         this.cartRepository = cartRepository;
         this.productClient = productClient;
         this.inventoryClient = inventoryClient;
+        this.ownProductPolicy = ownProductPolicy;
         this.properties = properties;
         this.clock = clock;
     }
@@ -53,7 +55,7 @@ public class CartService {
         return cartRepository.findByUserId(userId)
                 .map(Optional::of)
                 .defaultIfEmpty(Optional.empty())
-                .flatMap(cart -> verifyPurchasable(productId, checkAddLimits(cart, productId, quantity)))
+                .flatMap(cart -> verifyPurchasable(userId, productId, checkAddLimits(cart, productId, quantity)))
                 .then(Mono.defer(() -> cartRepository.update(userId,
                         current -> applyAdd(userId, current, productId, quantity))))
                 .then();
@@ -88,7 +90,7 @@ public class CartService {
             return Mono.empty();
         }
         Mono<Void> checks = quantity > line.quantity()
-                ? verifyPurchasable(line.productId(), quantity)
+                ? verifyPurchasable(userId, line.productId(), quantity)
                 : Mono.empty();
         return checks
                 .then(Mono.defer(() -> cartRepository.update(userId,
@@ -110,13 +112,14 @@ public class CartService {
         return newQuantity;
     }
 
-    private Mono<Void> verifyPurchasable(String productId, int requestedQuantity) {
+    private Mono<Void> verifyPurchasable(String userId, String productId, int requestedQuantity) {
         return productClient.findByIds(List.of(productId))
                 .filter(product -> productId.equals(product.id()))
                 .next()
                 .switchIfEmpty(Mono.error(() -> new ProductNotFoundException(productId)))
                 .flatMap(product -> product.purchasable()
-                        ? verifyStock(product, requestedQuantity)
+                        ? ownProductPolicy.requireOtherStore(userId, product)
+                                .then(Mono.defer(() -> verifyStock(product, requestedQuantity)))
                         : Mono.error(new ProductNotPurchasableException(product.name())));
     }
 

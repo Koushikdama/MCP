@@ -10,6 +10,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import com.google.cloud.firestore.Firestore;
 import com.shopmcp.product.entity.Product;
 import com.shopmcp.product.entity.ProductAttribute;
+import com.shopmcp.product.entity.ProductRating;
 import com.shopmcp.product.entity.ProductStatus;
 import com.shopmcp.product.exception.ProductNotFoundException;
 import com.shopmcp.product.support.EmulatorSupport;
@@ -191,6 +192,22 @@ class ProductRepositoryEmulatorTest {
     }
 
     @Test
+    void moderatedDeactivationIsStoredAndClearedByModeratedActivation() {
+        Product product = TestData.product(Ids.newId(), VENDOR_A, AUDIO);
+        StepVerifier.create(repository.create(product)).expectNextCount(1).expectComplete().verify(TIMEOUT);
+
+        for (ProductStatus status : List.of(ProductStatus.INACTIVE, ProductStatus.ACTIVE)) {
+            StepVerifier.create(repository.update(product.id(), current -> current.withModeratedStatus(status, NOW))
+                            .then(repository.findById(product.id())))
+                    .assertNext(stored -> {
+                        assertThat(stored.status()).isEqualTo(status);
+                        assertThat(stored.deactivatedByAdmin()).isEqualTo(status == ProductStatus.INACTIVE);
+                    })
+                    .expectComplete().verify(TIMEOUT);
+        }
+    }
+
+    @Test
     void vendorVisibilityUpdateIsIdempotent() {
         seedCatalog();
 
@@ -219,6 +236,29 @@ class ProductRepositoryEmulatorTest {
                 .verify(TIMEOUT);
     }
 
+    @Test
+    void excludesOneVendorAndFiltersByCreationTime() {
+        seedCatalog();
+        ProductFilter shop = ProductFilter.visible(null, List.of(), null, null, null).excludingVendor(VENDOR_A);
+        ProductFilter priced = ProductFilter.visible(null, List.of(AUDIO, WEARABLES), null, 100_000L, 900_000L)
+                .excludingVendor(VENDOR_A);
+        ProductFilter recent = ProductFilter.managed(null, List.of(), VENDOR_A, null)
+                .createdBetween(NOW.plusSeconds(60), NOW.plusSeconds(240));
+
+        StepVerifier.create(names(shop, ProductSortField.CREATED_AT, true))
+                .expectNext(List.of("Bass Earbuds Pro")).expectComplete().verify(TIMEOUT);
+        StepVerifier.create(repository.count(shop)).expectNext(1L).expectComplete().verify(TIMEOUT);
+        StepVerifier.create(names(priced, ProductSortField.PRICE, false))
+                .expectNext(List.of("Bass Earbuds Pro")).expectComplete().verify(TIMEOUT);
+        StepVerifier.create(repository.count(priced)).expectNext(1L).expectComplete().verify(TIMEOUT);
+        StepVerifier.create(names(recent, ProductSortField.CREATED_AT, true))
+                .expectNext(List.of("Hidden Speaker", "Fitness Watch")).expectComplete().verify(TIMEOUT);
+        StepVerifier.create(repository.countByStatus(VENDOR_A, ProductStatus.INACTIVE))
+                .expectNext(2L).expectComplete().verify(TIMEOUT);
+        StepVerifier.create(repository.countByStatus(null, ProductStatus.ACTIVE))
+                .expectNext(4L).expectComplete().verify(TIMEOUT);
+    }
+
     private Mono<List<String>> names(ProductFilter filter, ProductSortField sort, boolean descending) {
         return repository.search(filter, sort, descending, FIRST_PAGE).map(Product::name).collectList();
     }
@@ -242,7 +282,7 @@ class ProductRepositoryEmulatorTest {
         String id = Ids.newId();
         BigDecimal amount = new BigDecimal(price);
         return new Product(id, vendorId, categoryId, sku, name, sku.toLowerCase() + "-" + id.substring(0, 6), null,
-                "Acme", amount, amount, "INR", status, vendorActive, List.of(), List.of(), 0L,
-                NOW.plusSeconds(minutesAfterNow * 60L), NOW.plusSeconds(minutesAfterNow * 60L));
+                "Acme", amount, amount, "INR", status, vendorActive, false, List.of(), List.of(), 0L,
+                NOW.plusSeconds(minutesAfterNow * 60L), NOW.plusSeconds(minutesAfterNow * 60L), ProductRating.NONE);
     }
 }

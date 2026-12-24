@@ -211,7 +211,7 @@ public class OrderCancellationService {
         List<ReservationItemDto> items = order.getItems().stream()
                 .map(item -> new ReservationItemDto(item.getProductId(), item.getQuantity()))
                 .toList();
-        return inventoryClient.returnStock(new StockReturnRequest(order.getId(), items))
+        return inventoryClient.returnStock(new StockReturnRequest(order.getId(), null, items))
                 .then()
                 .onErrorResume(error -> {
                     log.atError().setMessage("Stock return failed after refund")

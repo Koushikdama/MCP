@@ -25,6 +25,8 @@ final class VendorFields {
     static final String CREATED_AT = "createdAt";
     static final String UPDATED_AT = "updatedAt";
     static final String VERSION = "version";
+    static final String RATING_AVERAGE = "ratingAverage";
+    static final String RATING_COUNT = "ratingCount";
     static final String SEARCH_TOKENS = "searchTokens";
 
     static final String VENDOR_ID = "vendorId";

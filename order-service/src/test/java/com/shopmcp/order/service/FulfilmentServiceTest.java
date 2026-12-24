@@ -59,7 +59,8 @@ class FulfilmentServiceTest {
         when(storeContextService.requireOwnStoreId(TestData.VENDOR_B_USER)).thenReturn(Mono.just(TestData.VENDOR_B));
         OrderMapper orderMapper = new OrderMapper();
         service = new FulfilmentService(store.repository(), fulfilmentRepository, storeContextService,
-                new OrderStateMachine(), new OrderNotifier(notificationClient), orderMapper,
+                new OrderStateMachine(),
+                new EarningCalculator(TestData.orderProperties()), new OrderNotifier(notificationClient), orderMapper,
                 new FulfilmentMapper(orderMapper), TestData.CLOCK);
     }
 

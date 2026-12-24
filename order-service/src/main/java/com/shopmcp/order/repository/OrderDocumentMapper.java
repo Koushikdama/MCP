@@ -36,6 +36,8 @@ public class OrderDocumentMapper {
         document.put(OrderFields.STATUS, name(order.getStatus()));
         document.put(OrderFields.CANCELLATION_REASON, name(order.getCancellationReason()));
         document.put(OrderFields.SUBTOTAL_MINOR, minorUnits(order.getSubtotal()));
+        document.put(OrderFields.COUPON_CODE, order.getCouponCode());
+        document.put(OrderFields.DISCOUNT_MINOR, minorUnits(order.getDiscount()));
         document.put(OrderFields.SHIPPING_FEE_MINOR, minorUnits(order.getShippingFee()));
         document.put(OrderFields.TOTAL_AMOUNT_MINOR, minorUnits(order.getTotalAmount()));
         document.put(OrderFields.CURRENCY, order.getCurrency());
@@ -71,6 +73,8 @@ public class OrderDocumentMapper {
         order.setStatus(enumValue(data, OrderFields.STATUS, OrderStatus.class));
         order.setCancellationReason(enumValue(data, OrderFields.CANCELLATION_REASON, CancellationReason.class));
         order.setSubtotal(money(data, OrderFields.SUBTOTAL_MINOR));
+        order.setCouponCode(string(data, OrderFields.COUPON_CODE));
+        order.setDiscount(DocumentValues.moneyOrZero(data, OrderFields.DISCOUNT_MINOR));
         order.setShippingFee(money(data, OrderFields.SHIPPING_FEE_MINOR));
         order.setTotalAmount(money(data, OrderFields.TOTAL_AMOUNT_MINOR));
         order.setCurrency(string(data, OrderFields.CURRENCY));
@@ -131,6 +135,9 @@ public class OrderDocumentMapper {
         document.put(OrderFields.UNIT_PRICE_MINOR, minorUnits(item.getUnitPrice()));
         document.put(OrderFields.QUANTITY, (long) item.getQuantity());
         document.put(OrderFields.LINE_TOTAL_MINOR, minorUnits(item.getLineTotal()));
+        document.put(OrderFields.DISCOUNT_MINOR, minorUnits(item.getDiscount()));
+        document.put(OrderFields.RETURNED_QUANTITY, (long) item.getReturnedQuantity());
+        document.put(OrderFields.OPEN_RETURN_ID, item.getOpenReturnId());
         document.put(OrderFields.FULFILMENT_STATUS, name(item.getFulfilmentStatus()));
         document.put(OrderFields.CARRIER, item.getCarrier());
         document.put(OrderFields.TRACKING_NUMBER, item.getTrackingNumber());
@@ -152,6 +159,9 @@ public class OrderDocumentMapper {
         item.setUnitPrice(money(data, OrderFields.UNIT_PRICE_MINOR));
         item.setQuantity(integer(data, OrderFields.QUANTITY));
         item.setLineTotal(money(data, OrderFields.LINE_TOTAL_MINOR));
+        item.setDiscount(DocumentValues.moneyOrZero(data, OrderFields.DISCOUNT_MINOR));
+        item.setReturnedQuantity(integer(data, OrderFields.RETURNED_QUANTITY));
+        item.setOpenReturnId(string(data, OrderFields.OPEN_RETURN_ID));
         item.setFulfilmentStatus(enumValue(data, OrderFields.FULFILMENT_STATUS, FulfilmentStatus.class));
         item.setCarrier(string(data, OrderFields.CARRIER));
         item.setTrackingNumber(string(data, OrderFields.TRACKING_NUMBER));

@@ -39,6 +39,8 @@ Every role and permission check happens at the gateway, in the rule table `shopm
 | 31 | POST | `/internal/auth/users/{userId}/revocations` | 🔒 | Revoke every Firebase refresh token of the user (api-gateway logout) |
 | 32 | POST | `/internal/auth/federated-sessions` | 🔒 | Resolve or provision the user behind a verified Google identity and return a Firebase custom token (api-gateway "Continue with Google") |
 | 33 | GET | `/internal/auth/users/{userId}/session-status` | 🔒 | When the user's tokens became valid (`tokensValidAfter`) and whether the account is disabled (api-gateway revocation check on every authenticated request) |
+| 34 | POST | `/internal/users/search` | 🔒 | Search users by text, role, status and sign-up date (order-service dashboard) |
+| 35 | GET | `/internal/users/summary` | 🔒 | User counts, `createdInPeriod` for `from` and `to` (order-service dashboard) |
 
 ## Conventions used on every endpoint
 
@@ -1074,7 +1076,7 @@ curl -s -X PATCH http://localhost:8080/api/users/3f2b8c1e-5d4a-4e7b-9a10-6c2d8e4
 
 > `updatedAt` is the user row's timestamp. Role changes live in `user_roles` and do not touch the `users` row.
 
-Granting `ADMIN` to the same user returns `"roles": ["USER", "ADMIN", "SUPPORT_AGENT"]` and all 11 catalog values in `permissions`.
+Granting `ADMIN` to the same user returns `"roles": ["USER", "ADMIN", "SUPPORT_AGENT"]` and all 16 catalog values in `permissions`.
 
 **Error responses**
 
@@ -1172,7 +1174,12 @@ Every write runs in one transaction that also inserts its `role_audit_events` ro
   { "permission": "inventory:read",    "resource": "inventory",  "action": "read",     "description": "View all inventory and stock movements" },
   { "permission": "orders:read",       "resource": "orders",     "action": "read",     "description": "View all orders" },
   { "permission": "orders:manage",     "resource": "orders",     "action": "manage",   "description": "Mark delivered, cancel any order" },
-  { "permission": "payments:read",     "resource": "payments",   "action": "read",     "description": "View all payments" }
+  { "permission": "payments:read",     "resource": "payments",   "action": "read",     "description": "View all payments" },
+  { "permission": "reviews:moderate",  "resource": "reviews",    "action": "moderate",  "description": "Hide / show any product review" },
+  { "permission": "coupons:manage",    "resource": "coupons",    "action": "manage",    "description": "Create and manage coupons" },
+  { "permission": "support:manage",    "resource": "support",    "action": "manage",    "description": "Read, answer and close customer queries" },
+  { "permission": "payouts:read",      "resource": "payouts",    "action": "read",      "description": "View vendor balances and payouts" },
+  { "permission": "payouts:manage",    "resource": "payouts",    "action": "manage",    "description": "Record vendor payouts" }
 ]
 ```
 
@@ -1386,7 +1393,7 @@ curl -s http://localhost:8080/api/roles/5d8f2a61-3c4b-4e9a-b7d2-1f6e8a9c0b35 \
 |---|---|---|---|
 | `name` | string | yes | `^[A-Z][A-Z0-9_]{2,39}$` (R1), trimmed, **not** auto‑upper‑cased. Not `USER`, `VENDOR`, `ADMIN`, `SYSTEM`, `ANONYMOUS` → else `400 RESERVED_ROLE_NAME`. Unique → else `409 ROLE_ALREADY_EXISTS`. Immutable after creation (R3) |
 | `description` | string | no | ≤ 255; trimmed; blank → `null` |
-| `permissions` | string[] | yes | 1–11 **distinct** values from the catalog (endpoint 18) (R2) → else `400 INVALID_PERMISSION` |
+| `permissions` | string[] | yes | 1–16 **distinct** values from the catalog (endpoint 18) (R2) → else `400 INVALID_PERMISSION` |
 
 **Processing flow**
 
@@ -1499,7 +1506,7 @@ curl -i -X POST http://localhost:8080/api/roles \
 | Field | Type | Required | Rules |
 |---|---|---|---|
 | `description` | string | no | ≤ 255; `null` / absent clears it |
-| `permissions` | string[] | yes | 1–11 distinct catalog values → else `400 INVALID_PERMISSION`. **Replaces** the whole set |
+| `permissions` | string[] | yes | 1–16 distinct catalog values → else `400 INVALID_PERMISSION`. **Replaces** the whole set |
 
 **Processing flow**
 

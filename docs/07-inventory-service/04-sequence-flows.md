@@ -271,6 +271,8 @@ sequenceDiagram
 - One transaction per line: if line 2 fails unexpectedly, line 1 stays returned and a retry finishes line 2 only.
 - `returnedItems` counts newly **and** previously returned lines, so retries get the same response.
 - order-service calls returns **after** the refund succeeds and may retry on timeout.
+- A return after delivery sends a `returnId`. The movement key then uses it instead of `orderId`, so one order can have several partial returns. All lines and the `returnedQuantities` of the reservation are written in one Firestore transaction, so concurrent returns can never exceed the reserved quantity.
+- Products that went from 0 to more than 0 are announced to product-service (`POST /internal/products/{productId}/back-in-stock`) after the commit.
 
 ## 8. Shop owner restock + low‑stock notification (adjust path)
 

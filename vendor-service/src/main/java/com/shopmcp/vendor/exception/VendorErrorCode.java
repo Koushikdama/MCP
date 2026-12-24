@@ -8,6 +8,7 @@ public enum VendorErrorCode {
     VENDOR_APPLICATION_EXISTS(HttpStatus.CONFLICT, "Vendor application exists"),
     STORE_NAME_TAKEN(HttpStatus.CONFLICT, "Store name taken"),
     INVALID_VENDOR_STATE(HttpStatus.CONFLICT, "Invalid vendor state"),
+    CANNOT_APPROVE_OWN_STORE(HttpStatus.CONFLICT, "Cannot approve own store"),
     VENDOR_NOT_ACTIVE(HttpStatus.FORBIDDEN, "Vendor not active"),
     USER_NOT_FOUND(HttpStatus.NOT_FOUND, "User not found");
 

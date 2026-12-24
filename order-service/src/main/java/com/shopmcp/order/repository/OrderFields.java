@@ -8,6 +8,8 @@ final class OrderFields {
     static final String STATUS = "status";
     static final String CANCELLATION_REASON = "cancellationReason";
     static final String SUBTOTAL_MINOR = "subtotalMinor";
+    static final String COUPON_CODE = "couponCode";
+    static final String DISCOUNT_MINOR = "discountMinor";
     static final String SHIPPING_FEE_MINOR = "shippingFeeMinor";
     static final String TOTAL_AMOUNT_MINOR = "totalAmountMinor";
     static final String CURRENCY = "currency";
@@ -46,6 +48,8 @@ final class OrderFields {
     static final String UNIT_PRICE_MINOR = "unitPriceMinor";
     static final String QUANTITY = "quantity";
     static final String LINE_TOTAL_MINOR = "lineTotalMinor";
+    static final String RETURNED_QUANTITY = "returnedQuantity";
+    static final String OPEN_RETURN_ID = "openReturnId";
     static final String FULFILMENT_STATUS = "fulfilmentStatus";
     static final String CARRIER = "carrier";
     static final String TRACKING_NUMBER = "trackingNumber";

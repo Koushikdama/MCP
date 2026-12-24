@@ -1,17 +1,20 @@
 package com.shopmcp.user.service;
 
 import com.shopmcp.user.client.FirebaseIdentityClient;
+import com.shopmcp.user.dto.request.InternalUserSearchRequest;
 import com.shopmcp.user.dto.request.UpdateUserStatusRequest;
 import com.shopmcp.user.dto.request.UserSearchRequest;
 import com.shopmcp.user.dto.response.ManagedUserDetailResponse;
 import com.shopmcp.user.dto.response.ManagedUserSummaryResponse;
 import com.shopmcp.user.dto.response.PageResponse;
+import com.shopmcp.user.dto.response.UserCountsResponse;
 import com.shopmcp.user.entity.User;
 import com.shopmcp.user.entity.UserStatus;
 import com.shopmcp.user.exception.AdminTargetForbiddenException;
 import com.shopmcp.user.exception.CannotModifySelfException;
 import com.shopmcp.user.exception.LastAdminException;
 import com.shopmcp.user.exception.UserNotFoundException;
+import com.shopmcp.user.exception.ValidationException;
 import com.shopmcp.user.mapper.UserMapper;
 import com.shopmcp.user.repository.TransactionRunner;
 import com.shopmcp.user.repository.UserQuery;
@@ -21,6 +24,7 @@ import com.shopmcp.user.util.SearchTokens;
 import com.shopmcp.user.web.PageQuery;
 import com.shopmcp.user.web.SortQuery;
 import java.time.Clock;
+import java.time.Instant;
 import java.util.Set;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -33,6 +37,8 @@ public class UserManagementService {
     static final Set<String> SORT_FIELDS = Set.of("createdAt", "email", "firstName");
     static final SortQuery DEFAULT_SORT = new SortQuery("createdAt", true);
     private static final Logger log = LoggerFactory.getLogger(UserManagementService.class);
+    private static final String SORT = "sort";
+    private static final String CREATED_SORT_REQUIRED = "must sort by createdAt when a date range is set";
     private static final int MIN_ACTIVE_ADMINS_AFTER_CHANGE = 1;
 
     private final UserRepository userRepository;
@@ -59,17 +65,34 @@ public class UserManagementService {
     public Mono<PageResponse<ManagedUserSummaryResponse>> searchUsers(UserStatus status, String role,
                                                                        String search, String sort, Integer page,
                                                                        Integer size) {
+        return find(new InternalUserSearchRequest(search, role, status, null, null, page, size, sort));
+    }
+
+    public Mono<PageResponse<ManagedUserSummaryResponse>> find(InternalUserSearchRequest request) {
         return Mono.defer(() -> {
-            PageQuery pageQuery = PageQuery.of(page, size);
-            SortQuery sortQuery = SortQuery.parse(sort, SORT_FIELDS, DEFAULT_SORT);
-            UserQuery query = new UserQuery(status, role, SearchTokens.queryToken(search).orElse(null),
-                    sortQuery.field(), sortQuery.descending(), pageQuery.offset(), pageQuery.size());
+            PageQuery pageQuery = PageQuery.of(request.page(), request.size());
+            SortQuery sortQuery = SortQuery.parse(request.sort(), SORT_FIELDS, DEFAULT_SORT);
+            if (request.hasDateRange() && !DEFAULT_SORT.field().equals(sortQuery.field())) {
+                throw new ValidationException(SORT, CREATED_SORT_REQUIRED, request.sort());
+            }
+            UserQuery query = new UserQuery(request.status(), request.role(),
+                    SearchTokens.queryToken(request.search()).orElse(null), sortQuery.field(),
+                    sortQuery.descending(), pageQuery.offset(), pageQuery.size(), request.createdFrom(),
+                    request.createdTo());
             return Mono.zip(userRepository.search(query).collectList(), userRepository.count(query),
                             permissionResolver.load())
                     .map(result -> PageResponse.of(result.getT1().stream()
                             .map(user -> UserMapper.toManagedSummary(user, result.getT3().effective(user.roles())))
                             .toList(), pageQuery, result.getT2()));
         });
+    }
+
+    public Mono<UserCountsResponse> counts(Instant createdFrom, Instant createdTo) {
+        return Mono.zip(userRepository.count(countQuery(UserStatus.ACTIVE, null, null)),
+                        userRepository.count(countQuery(UserStatus.DISABLED, null, null)),
+                        userRepository.count(countQuery(null, createdFrom, createdTo)))
+                .map(counts -> new UserCountsResponse(counts.getT1() + counts.getT2(), counts.getT1(),
+                        counts.getT2(), counts.getT3()));
     }
 
     public Mono<ManagedUserDetailResponse> detail(String userId) {
@@ -119,6 +142,11 @@ public class UserManagementService {
     Mono<ManagedUserDetailResponse> toDetail(User user) {
         return permissionResolver.load()
                 .map(permissions -> UserMapper.toManagedDetail(user, permissions.effective(user.roles())));
+    }
+
+    private static UserQuery countQuery(UserStatus status, Instant createdFrom, Instant createdTo) {
+        return new UserQuery(status, null, null, DEFAULT_SORT.field(), DEFAULT_SORT.descending(), 0, 1, createdFrom,
+                createdTo);
     }
 
     private Mono<Void> applyToIdentity(StatusChange change) {

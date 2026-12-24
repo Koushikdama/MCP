@@ -3,11 +3,13 @@ package com.shopmcp.vendor.repository;
 import com.google.cloud.firestore.DocumentSnapshot;
 import com.shopmcp.vendor.entity.PickupAddress;
 import com.shopmcp.vendor.entity.StoreProfile;
+import com.shopmcp.vendor.entity.StoreRating;
 import com.shopmcp.vendor.entity.Vendor;
 import com.shopmcp.vendor.entity.VendorStatus;
 import com.shopmcp.vendor.entity.VendorStatusHistory;
 import com.shopmcp.vendor.repository.support.FirestoreValues;
 import com.shopmcp.vendor.util.SearchTokens;
+import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.HashMap;
 import java.util.Map;
@@ -44,6 +46,7 @@ final class VendorDocuments {
         document.put(VendorFields.CREATED_AT, FirestoreValues.timestamp(vendor.createdAt()));
         document.put(VendorFields.UPDATED_AT, FirestoreValues.timestamp(vendor.updatedAt()));
         document.put(VendorFields.VERSION, vendor.version());
+        document.putAll(ratingDocument(vendor.rating()));
         document.put(VendorFields.SEARCH_TOKENS, SearchTokens.tokenize(profile.storeName()));
         return document;
     }
@@ -75,7 +78,21 @@ final class VendorDocuments {
                 snapshot.getString(VendorFields.APPROVED_BY),
                 FirestoreValues.instant(snapshot, VendorFields.CREATED_AT),
                 FirestoreValues.instant(snapshot, VendorFields.UPDATED_AT),
-                FirestoreValues.longValue(snapshot, VendorFields.VERSION));
+                FirestoreValues.longValue(snapshot, VendorFields.VERSION),
+                rating(snapshot));
+    }
+
+    static Map<String, Object> ratingDocument(StoreRating rating) {
+        return Map.of(VendorFields.RATING_AVERAGE, rating.average().doubleValue(),
+                VendorFields.RATING_COUNT, (long) rating.count());
+    }
+
+    static StoreRating rating(DocumentSnapshot snapshot) {
+        Double average = snapshot.getDouble(VendorFields.RATING_AVERAGE);
+        return average == null
+                ? StoreRating.NONE
+                : new StoreRating(BigDecimal.valueOf(average),
+                        FirestoreValues.integer(snapshot, VendorFields.RATING_COUNT));
     }
 
     static Map<String, Object> toDocument(VendorStatusHistory history) {

@@ -8,6 +8,7 @@ import com.shopmcp.inventory.repository.support.FirestoreValues;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.Collectors;
 
 final class StockReservationDocuments {
 
@@ -21,6 +22,7 @@ final class StockReservationDocuments {
     static final String ITEMS = "items";
     static final String ITEM_PRODUCT_ID = "productId";
     static final String ITEM_QUANTITY = "quantity";
+    static final String RETURNED_QUANTITIES = "returnedQuantities";
     static final String CREATED_AT = "createdAt";
     static final String UPDATED_AT = "updatedAt";
 
@@ -37,6 +39,7 @@ final class StockReservationDocuments {
         document.put(COMMITTED_AT, FirestoreValues.timestamp(reservation.committedAt()));
         document.put(RELEASED_AT, FirestoreValues.timestamp(reservation.releasedAt()));
         document.put(ITEMS, reservation.items().stream().map(StockReservationDocuments::toItemDocument).toList());
+        document.put(RETURNED_QUANTITIES, reservation.returnedQuantities());
         document.put(CREATED_AT, FirestoreValues.timestamp(reservation.createdAt()));
         document.put(UPDATED_AT, FirestoreValues.timestamp(reservation.updatedAt()));
         return document;
@@ -49,6 +52,7 @@ final class StockReservationDocuments {
                 FirestoreValues.instant(snapshot, COMMITTED_AT),
                 FirestoreValues.instant(snapshot, RELEASED_AT),
                 items(snapshot),
+                returnedQuantities(snapshot),
                 FirestoreValues.instant(snapshot, CREATED_AT),
                 FirestoreValues.instant(snapshot, UPDATED_AT));
     }
@@ -66,6 +70,15 @@ final class StockReservationDocuments {
                 .map(Map.class::cast)
                 .map(StockReservationDocuments::toItem)
                 .toList();
+    }
+
+    private static Map<String, Integer> returnedQuantities(DocumentSnapshot snapshot) {
+        if (!(snapshot.get(RETURNED_QUANTITIES) instanceof Map<?, ?> values)) {
+            return Map.of();
+        }
+        return values.entrySet().stream()
+                .collect(Collectors.toUnmodifiableMap(entry -> String.valueOf(entry.getKey()),
+                        entry -> Math.toIntExact(((Number) entry.getValue()).longValue())));
     }
 
     private static ReservationItem toItem(Map<?, ?> value) {

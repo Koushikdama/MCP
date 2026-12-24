@@ -717,6 +717,8 @@ public record UpdateVendorVisibilityRequest(
 
 ## 3. Exceptions
 
+Reviews and wishlist: `ReviewNotAllowedException` → `403 REVIEW_NOT_ALLOWED`, `ReviewNotFoundException` → `404 REVIEW_NOT_FOUND`, `ReviewAlreadyExistsException` → `409 REVIEW_ALREADY_EXISTS`, `ReviewHiddenException` → `409 REVIEW_HIDDEN`, `WishlistFullException` → `409 WISHLIST_FULL`.
+
 All extend the service's own `exception/ShopException`, and `GlobalExceptionHandler` turns them into RFC 9457 Problem Details.
 
 | Exception | Code | HTTP | Thrown when |

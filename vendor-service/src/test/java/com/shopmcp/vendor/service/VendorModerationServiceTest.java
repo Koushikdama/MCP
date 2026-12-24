@@ -13,12 +13,15 @@ import com.shopmcp.vendor.client.ProductClient;
 import com.shopmcp.vendor.client.UserClient;
 import com.shopmcp.vendor.client.dto.UserSummaryDto;
 import com.shopmcp.vendor.client.dto.VisibilityUpdateResultDto;
+import com.shopmcp.vendor.dto.request.InternalVendorSearchRequest;
+import com.shopmcp.vendor.dto.response.VendorCountsResponse;
 import com.shopmcp.vendor.entity.Vendor;
 import com.shopmcp.vendor.entity.VendorStatus;
 import com.shopmcp.vendor.entity.VendorStatusHistory;
 import com.shopmcp.vendor.exception.DownstreamUnavailableException;
 import com.shopmcp.vendor.exception.LinkedUserNotFoundException;
 import com.shopmcp.vendor.exception.ShopException;
+import com.shopmcp.vendor.exception.ValidationException;
 import com.shopmcp.vendor.exception.VendorVersionConflictException;
 import com.shopmcp.vendor.repository.VendorRepository;
 import com.shopmcp.vendor.repository.VendorSearch;
@@ -31,6 +34,7 @@ import com.shopmcp.vendor.web.PageQuery;
 import com.shopmcp.vendor.web.SortQuery;
 import java.time.Clock;
 import java.time.Duration;
+import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Optional;
@@ -106,6 +110,25 @@ class VendorModerationServiceTest {
         assertThat(historyCaptor.getValue().fromStatus()).isEqualTo(VendorStatus.PENDING);
         assertThat(historyCaptor.getValue().toStatus()).isEqualTo(VendorStatus.APPROVED);
         assertThat(historyCaptor.getValue().changedBy()).isEqualTo(ADMIN_ID);
+    }
+
+    @Test
+    void adminCannotApproveOrReactivateOwnStore() {
+        CurrentUser owner = new CurrentUser(OWNER_ID, "owner@example.com", "Owner",
+                Set.of(SystemRole.ADMIN.name()), Set.of());
+
+        givenVendor(VendorStatus.PENDING);
+        StepVerifier.create(service.approve(VENDOR_ID, owner))
+                .expectErrorSatisfies(error -> assertCode(error, "CANNOT_APPROVE_OWN_STORE"))
+                .verify(TIMEOUT);
+        givenVendor(VendorStatus.SUSPENDED);
+        StepVerifier.create(service.reactivate(VENDOR_ID, owner))
+                .expectErrorSatisfies(error -> assertCode(error, "CANNOT_APPROVE_OWN_STORE"))
+                .verify(TIMEOUT);
+
+        verify(userClient, never()).grantVendorRole(anyString());
+        verify(productClient, never()).setVendorVisibility(anyString(), anyBoolean());
+        verify(vendorRepository, never()).update(any(Vendor.class), any(VendorStatusHistory.class));
     }
 
     @Test
@@ -275,6 +298,25 @@ class VendorModerationServiceTest {
                 .assertNext(page -> assertThat(page.content()).singleElement()
                         .satisfies(item -> assertThat(item.statusHistory()).isNull()))
                 .expectComplete()
+                .verify(TIMEOUT);
+    }
+
+    @Test
+    void countsVendorsByStatusAndPeriod() {
+        when(vendorRepository.count(any())).thenReturn(Mono.just(1L), Mono.just(2L), Mono.just(3L), Mono.just(4L),
+                Mono.just(5L));
+
+        StepVerifier.create(service.counts(null, null))
+                .expectNext(new VendorCountsResponse(10, 1, 2, 3, 4, 5))
+                .expectComplete()
+                .verify(TIMEOUT);
+    }
+
+    @Test
+    void searchWithDateRangeNeedsCreationSort() {
+        StepVerifier.create(service.search(new InternalVendorSearchRequest(null, null,
+                        Instant.parse("2026-12-01T00:00:00Z"), null, null, null, "storeName,asc")))
+                .expectError(ValidationException.class)
                 .verify(TIMEOUT);
     }
 

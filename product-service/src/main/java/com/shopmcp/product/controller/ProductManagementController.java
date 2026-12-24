@@ -62,7 +62,7 @@ public class ProductManagementController {
     @PatchMapping("/{productId}/status")
     @Operation(summary = "Change product status",
             description = "With products:moderate: activates or deactivates any product. Otherwise, with "
-                    + "store:manage: a product in the caller's own store.")
+                    + "store:manage: a product in the caller's own store, except activating one an admin deactivated.")
     public Mono<ManagedProductResponse> changeStatus(@PathVariable String productId,
                                                      @Valid @RequestBody UpdateProductStatusRequest request) {
         return PathIds.uuid(PRODUCT_ID, productId)

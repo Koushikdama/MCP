@@ -29,7 +29,7 @@ Rules:
 | `/api/products/**`, `/api/categories/**` | product-service |
 | `/api/inventory/**` | inventory-service |
 | `/api/cart/**` | cart-service |
-| `/api/orders/**`, `/api/fulfilments/**` | order-service |
+| `/api/orders/**`, `/api/fulfilments/**`, `/api/dashboard/**` | order-service |
 | `/api/payments/**` | payment-service |
 | `/api/notifications/**` | notification-service |
 | `/api/chat/**` | mcp-chat-client |

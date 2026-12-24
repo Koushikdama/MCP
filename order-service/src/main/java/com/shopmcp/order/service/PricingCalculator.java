@@ -4,6 +4,7 @@ import com.shopmcp.order.config.OrderProperties;
 import com.shopmcp.order.entity.OrderItem;
 import com.shopmcp.order.util.Money;
 import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.util.List;
 import org.springframework.stereotype.Component;
 
@@ -24,12 +25,34 @@ public class PricingCalculator {
         return Money.normalize(subtotal.compareTo(shipping.freeThreshold()) >= 0 ? BigDecimal.ZERO : shipping.fee());
     }
 
-    public OrderTotals totals(List<OrderItem> items) {
-        BigDecimal subtotal = Money.normalize(items.stream()
+    public BigDecimal subtotal(List<OrderItem> items) {
+        return Money.normalize(items.stream()
                 .map(OrderItem::getLineTotal)
                 .reduce(BigDecimal.ZERO, BigDecimal::add));
+    }
+
+    public OrderTotals totals(List<OrderItem> items) {
+        return totals(items, Money.normalize(BigDecimal.ZERO));
+    }
+
+    public OrderTotals totals(List<OrderItem> items, BigDecimal discount) {
+        BigDecimal subtotal = subtotal(items);
         BigDecimal shippingFee = shippingFee(subtotal);
         int itemCount = items.stream().mapToInt(OrderItem::getQuantity).sum();
-        return new OrderTotals(subtotal, shippingFee, Money.normalize(subtotal.add(shippingFee)), itemCount);
+        return new OrderTotals(subtotal, discount, shippingFee,
+                Money.normalize(subtotal.subtract(discount).add(shippingFee)), itemCount);
+    }
+
+    public void spreadDiscount(List<OrderItem> items, BigDecimal discount) {
+        BigDecimal remainingDiscount = discount;
+        BigDecimal remainingTotal = subtotal(items);
+        for (OrderItem item : items) {
+            BigDecimal share = remainingTotal.signum() == 0 ? Money.normalize(BigDecimal.ZERO)
+                    : remainingDiscount.multiply(item.getLineTotal())
+                            .divide(remainingTotal, Money.SCALE, RoundingMode.HALF_UP);
+            item.setDiscount(share);
+            remainingDiscount = remainingDiscount.subtract(share);
+            remainingTotal = remainingTotal.subtract(item.getLineTotal());
+        }
     }
 }

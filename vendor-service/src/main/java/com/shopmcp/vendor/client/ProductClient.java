@@ -22,7 +22,8 @@ public class ProductClient {
 
     public ProductClient(InternalWebClientFactory webClientFactory, ServiceUrls serviceUrls,
                          DownstreamGuard downstreamGuard, DownstreamProperties downstreamProperties) {
-        this.webClient = webClientFactory.create(serviceUrls.productService());
+        this.webClient = webClientFactory.create(serviceUrls.productService(),
+                downstreamProperties.responseTimeout());
         this.downstreamGuard = downstreamGuard;
         this.timeout = downstreamProperties.timeout();
     }

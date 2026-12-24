@@ -57,7 +57,7 @@ class ProductClientTest {
     void setUp() {
         server.resetAll();
         client = new ProductClient(new InternalWebClientFactory(WebClient.builder()),
-                new ServiceUrls(server.baseUrl(), server.baseUrl()), new DownstreamGuard(),
+                new ServiceUrls(server.baseUrl(), server.baseUrl(), server.baseUrl()), new DownstreamGuard(),
                 new CartProperties(50, 10, TIMEOUT));
     }
 

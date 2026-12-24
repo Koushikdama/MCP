@@ -54,6 +54,11 @@ public class InventoryItemRepository {
         return FirestoreReactive.count(filtered(filter));
     }
 
+    public Mono<Long> countOutOfStock(String vendorId) {
+        return FirestoreReactive.count(filtered(new InventoryFilter(vendorId, false))
+                .whereEqualTo(InventoryItemDocuments.AVAILABLE_QUANTITY, 0));
+    }
+
     private Query filtered(InventoryFilter filter) {
         Query query = collection();
         if (filter.vendorId() != null) {

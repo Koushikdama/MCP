@@ -9,6 +9,7 @@ import com.shopmcp.inventory.dto.response.AvailabilityDto;
 import com.shopmcp.inventory.dto.response.InventoryDto;
 import com.shopmcp.inventory.dto.response.InventoryResponse;
 import com.shopmcp.inventory.dto.response.PageResponse;
+import com.shopmcp.inventory.dto.response.StockCountsResponse;
 import com.shopmcp.inventory.entity.InventoryItem;
 import com.shopmcp.inventory.entity.MovementReference;
 import com.shopmcp.inventory.entity.StockMovement;
@@ -36,14 +37,17 @@ public class InventoryService {
     private final StockTransactionRunner transactions;
     private final InventoryItemRepository inventoryItems;
     private final LowStockService lowStockService;
+    private final BackInStockService backInStockService;
     private final InventoryProperties properties;
     private final Clock clock;
 
     public InventoryService(StockTransactionRunner transactions, InventoryItemRepository inventoryItems,
-                            LowStockService lowStockService, InventoryProperties properties, Clock clock) {
+                            LowStockService lowStockService, BackInStockService backInStockService,
+                            InventoryProperties properties, Clock clock) {
         this.transactions = transactions;
         this.inventoryItems = inventoryItems;
         this.lowStockService = lowStockService;
+        this.backInStockService = backInStockService;
         this.properties = properties;
         this.clock = clock;
     }
@@ -56,6 +60,13 @@ public class InventoryService {
                 .onErrorMap(DocumentAlreadyExistsException.class,
                         error -> new InventoryAlreadyExistsException(productId))
                 .map(InventoryMapper::toDto);
+    }
+
+    public Mono<StockCountsResponse> counts(String vendorId) {
+        return Mono.zip(inventoryItems.count(new InventoryFilter(vendorId, false)),
+                        inventoryItems.count(new InventoryFilter(vendorId, true)),
+                        inventoryItems.countOutOfStock(vendorId))
+                .map(counts -> new StockCountsResponse(counts.getT1(), counts.getT2(), counts.getT3()));
     }
 
     public Flux<AvailabilityDto> availability(List<String> productIds) {
@@ -90,7 +101,7 @@ public class InventoryService {
                                     clock.instant());
                             transaction.createMovement(StockMovement.of(changed, StockMovementType.RESTOCK,
                                     request.quantity(), 0, MovementReference.manual(), request.note(), userId));
-                            return saveEvaluated(transaction, changed);
+                            return saveEvaluated(transaction, item, changed);
                         }))
                 .flatMap(this::respond);
     }
@@ -109,7 +120,7 @@ public class InventoryService {
                             transaction.createMovement(StockMovement.of(changed, StockMovementType.ADJUSTMENT,
                                     target - item.availableQuantity(), 0, MovementReference.manual(),
                                     request.reason(), userId));
-                            return saveEvaluated(transaction, changed);
+                            return saveEvaluated(transaction, item, changed);
                         }))
                 .flatMap(this::respond);
     }
@@ -117,7 +128,7 @@ public class InventoryService {
     public Mono<InventoryResponse> updateThreshold(String vendorId, String productId,
                                                    UpdateThresholdRequest request) {
         return transactions.run(transaction -> ownedItem(transaction, vendorId, productId)
-                        .map(item -> saveEvaluated(transaction,
+                        .map(item -> saveEvaluated(transaction, item,
                                 item.withLowStockThreshold(request.lowStockThreshold(), clock.instant()))))
                 .flatMap(this::respond);
     }
@@ -140,14 +151,20 @@ public class InventoryService {
                 .switchIfEmpty(Mono.error(() -> new InventoryNotFoundException(productId)));
     }
 
-    private LowStockEvaluation saveEvaluated(StockTransaction transaction, InventoryItem changed) {
+    private TransactionOutcome<InventoryItem> saveEvaluated(StockTransaction transaction, InventoryItem before,
+                                                            InventoryItem changed) {
         LowStockEvaluation evaluation = lowStockService.evaluate(changed);
         transaction.saveItem(evaluation.item());
-        return evaluation;
+        List<InventoryItem> alerts = evaluation.alertDue() ? List.of(evaluation.item()) : List.of();
+        List<String> backInStock = BackInStockService.isBackInStock(before, changed)
+                ? List.of(changed.productId())
+                : List.of();
+        return new TransactionOutcome<>(evaluation.item(), alerts, backInStock);
     }
 
-    private Mono<InventoryResponse> respond(LowStockEvaluation evaluation) {
-        List<InventoryItem> alerts = evaluation.alertDue() ? List.of(evaluation.item()) : List.of();
-        return lowStockService.notifyVendors(alerts).thenReturn(InventoryMapper.toResponse(evaluation.item()));
+    private Mono<InventoryResponse> respond(TransactionOutcome<InventoryItem> outcome) {
+        return lowStockService.notifyVendors(outcome.lowStockAlerts())
+                .then(backInStockService.announce(outcome.backInStock()))
+                .thenReturn(InventoryMapper.toResponse(outcome.value()));
     }
 }

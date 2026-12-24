@@ -5,5 +5,6 @@ public enum FulfilmentStatus {
     PENDING,
     SHIPPED,
     DELIVERED,
+    RETURNED,
     CANCELLED
 }

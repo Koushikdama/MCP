@@ -6,6 +6,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import com.shopmcp.user.dto.request.ChangeRoleRequest;
@@ -177,6 +178,19 @@ class RoleAssignmentServiceTest {
         verify(roleAuditRepository).append(eq(tx), event.capture());
         assertThat(event.getValue().actorId()).isEqualTo("SYSTEM");
         assertThat(event.getValue().details()).containsEntry("source", "INTERNAL_API");
+    }
+
+    @Test
+    void repeatedInternalVendorGrantSyncsClaimsAgain() {
+        User vendor = Users.customer("user-1").withRoles(List.of("USER", "VENDOR"));
+        when(userRepository.findById(tx, "user-1")).thenReturn(Mono.just(vendor));
+        when(claimsSynchronizer.sync("user-1")).thenReturn(Mono.empty());
+
+        StepVerifier.create(service.changeVendorRole(null, "user-1", new ChangeRoleRequest("VENDOR", RoleAction.GRANT)))
+                .assertNext(summary -> assertThat(summary.roles()).containsExactly("USER", "VENDOR"))
+                .verifyComplete();
+        verify(claimsSynchronizer).sync("user-1");
+        verifyNoInteractions(roleAuditRepository);
     }
 
     private static ManagedUserDetailResponse detail(User user) {

@@ -7,17 +7,21 @@ import static com.github.tomakehurst.wiremock.client.WireMock.get;
 import static com.github.tomakehurst.wiremock.client.WireMock.getRequestedFor;
 import static com.github.tomakehurst.wiremock.client.WireMock.post;
 import static com.github.tomakehurst.wiremock.client.WireMock.postRequestedFor;
+import static com.github.tomakehurst.wiremock.client.WireMock.put;
+import static com.github.tomakehurst.wiremock.client.WireMock.putRequestedFor;
 import static com.github.tomakehurst.wiremock.client.WireMock.urlEqualTo;
 import static com.github.tomakehurst.wiremock.core.WireMockConfiguration.wireMockConfig;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.github.tomakehurst.wiremock.WireMockServer;
 import com.github.tomakehurst.wiremock.client.ResponseDefinitionBuilder;
+import com.shopmcp.product.client.dto.VendorRatingDto;
 import com.shopmcp.product.config.ServiceUrls;
 import com.shopmcp.product.exception.DownstreamUnavailableException;
 import com.shopmcp.product.security.CurrentUser;
 import com.shopmcp.product.security.GatewayAuthentication;
 import com.shopmcp.product.security.GatewayHeaders;
+import java.math.BigDecimal;
 import java.util.List;
 import java.util.Set;
 import org.junit.jupiter.api.AfterAll;
@@ -56,7 +60,9 @@ class VendorClientTest {
     void setUp() {
         server.resetAll();
         client = new VendorClient(new InternalWebClientFactory(WebClient.builder()),
-                new ServiceUrls(server.baseUrl(), server.baseUrl()), new DownstreamGuard());
+                new ServiceUrls(server.baseUrl(), server.baseUrl(), server.baseUrl(),
+                        server.baseUrl()),
+                new DownstreamGuard());
     }
 
     @Test
@@ -117,6 +123,16 @@ class VendorClientTest {
     void emptyBatchMakesNoCall() {
         StepVerifier.create(client.findByIds(List.of())).verifyComplete();
         server.verify(0, postRequestedFor(urlEqualTo("/internal/vendors/batch")));
+    }
+
+    @Test
+    void ratingIsSentAsAbsoluteValue() {
+        server.stubFor(put(urlEqualTo("/internal/vendors/v-1/rating")).willReturn(aResponse().withStatus(204)));
+
+        StepVerifier.create(client.updateRating("v-1", new VendorRatingDto(new BigDecimal("4.7"), 3)))
+                .verifyComplete();
+        server.verify(putRequestedFor(urlEqualTo("/internal/vendors/v-1/rating"))
+                .withRequestBody(equalToJson("{\"average\":4.7,\"count\":3}")));
     }
 
     private static ResponseDefinitionBuilder json(int status, String body) {

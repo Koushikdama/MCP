@@ -12,13 +12,9 @@ import com.shopmcp.vendor.entity.PickupAddress;
 import com.shopmcp.vendor.entity.StoreProfile;
 import com.shopmcp.vendor.entity.Vendor;
 import com.shopmcp.vendor.entity.VendorStatusHistory;
-import java.math.BigDecimal;
 import java.util.List;
 
 public final class VendorMapper {
-
-    public static final BigDecimal RATING_AVERAGE_PLACEHOLDER = BigDecimal.valueOf(0, 1);
-    public static final int RATING_COUNT_PLACEHOLDER = 0;
 
     private VendorMapper() {
     }
@@ -26,8 +22,8 @@ public final class VendorMapper {
     public static VendorDetailResponse toPublic(Vendor vendor) {
         StoreProfile profile = vendor.profile();
         return new VendorDetailResponse(vendor.id(), profile.storeName(), profile.slug(), profile.description(),
-                profile.pickupAddress().city(), profile.pickupAddress().state(), RATING_AVERAGE_PLACEHOLDER,
-                RATING_COUNT_PLACEHOLDER, vendor.approvedAt(), null, null, null, null, null, null, null, null, null,
+                profile.pickupAddress().city(), profile.pickupAddress().state(), vendor.rating().average(),
+                vendor.rating().count(), vendor.approvedAt(), null, null, null, null, null, null, null, null, null,
                 null, null, null, null);
     }
 
@@ -44,8 +40,8 @@ public final class VendorMapper {
         List<VendorStatusHistoryResponse> statusHistory = history.isEmpty() ? null
                 : history.stream().map(VendorMapper::toHistory).toList();
         return new VendorDetailResponse(vendor.id(), profile.storeName(), profile.slug(), profile.description(),
-                profile.pickupAddress().city(), profile.pickupAddress().state(), RATING_AVERAGE_PLACEHOLDER,
-                RATING_COUNT_PLACEHOLDER, vendor.approvedAt(), vendor.userId(), profile.businessEmail(),
+                profile.pickupAddress().city(), profile.pickupAddress().state(), vendor.rating().average(),
+                vendor.rating().count(), vendor.approvedAt(), vendor.userId(), profile.businessEmail(),
                 profile.businessPhone(), vendor.gstin(), toAddress(profile.pickupAddress()), vendor.status(),
                 vendor.rejectionReason(), vendor.suspensionReason(), vendor.approvedAt(), vendor.approvedBy(),
                 vendor.createdAt(), vendor.updatedAt(), statusHistory);

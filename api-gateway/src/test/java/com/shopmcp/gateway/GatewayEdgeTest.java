@@ -7,9 +7,11 @@ import static com.github.tomakehurst.wiremock.client.WireMock.get;
 import static com.github.tomakehurst.wiremock.client.WireMock.getRequestedFor;
 import static com.github.tomakehurst.wiremock.client.WireMock.matching;
 import static com.github.tomakehurst.wiremock.client.WireMock.notMatching;
+import static com.github.tomakehurst.wiremock.client.WireMock.post;
 import static com.github.tomakehurst.wiremock.client.WireMock.urlEqualTo;
 import static com.github.tomakehurst.wiremock.client.WireMock.urlPathMatching;
 import static com.github.tomakehurst.wiremock.core.WireMockConfiguration.wireMockConfig;
+import static org.assertj.core.api.Assertions.assertThat;
 
 import com.github.tomakehurst.wiremock.WireMockServer;
 import java.time.Instant;
@@ -22,6 +24,8 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.boot.webtestclient.autoconfigure.AutoConfigureWebTestClient;
+import org.springframework.cloud.gateway.route.RouteLocator;
+import org.springframework.cloud.gateway.support.RouteMetadataUtils;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Primary;
 import org.springframework.http.HttpHeaders;
@@ -49,11 +53,15 @@ class GatewayEdgeTest {
 
     @Autowired
     private WebTestClient webTestClient;
+    @Autowired
+    private RouteLocator routeLocator;
 
     @DynamicPropertySource
     static void routes(DynamicPropertyRegistry registry) {
         registry.add("shopmcp.gateway.services.user-service", backend::baseUrl);
         registry.add("shopmcp.gateway.services.cart-service", backend::baseUrl);
+        registry.add("shopmcp.gateway.services.product-service", backend::baseUrl);
+        registry.add("shopmcp.gateway.services.order-service", backend::baseUrl);
         registry.add("shopmcp.gateway.services.vendor-service", () -> UNREACHABLE);
         registry.add("shopmcp.gateway.firebase-auth.identity-toolkit-url", backend::baseUrl);
         registry.add("shopmcp.gateway.firebase-auth.secure-token-url", backend::baseUrl);
@@ -70,6 +78,19 @@ class GatewayEdgeTest {
         backend.stubFor(get(urlPathMatching("/internal/auth/users/[^/]+/session-status")).willReturn(aResponse()
                 .withHeader("Content-Type", "application/json")
                 .withBody("{\"tokensValidAfter\":0,\"disabled\":false}")));
+    }
+
+    @Test
+    void routesWithMultiStepWritesAllowFifteenSeconds() {
+        List<String> writeRoutes = List.of("users", "vendors", "products", "inventory", "cart");
+
+        assertThat(routeLocator.getRoutes()
+                .filter(route -> writeRoutes.contains(route.getId()))
+                .collectList()
+                .block())
+                .hasSize(writeRoutes.size())
+                .allSatisfy(route -> assertThat(route.getMetadata())
+                        .containsEntry(RouteMetadataUtils.RESPONSE_TIMEOUT_ATTR, 15_000L));
     }
 
     @Test
@@ -156,6 +177,30 @@ class GatewayEdgeTest {
     }
 
     @Test
+    void productSearchIsPublicAndDashboardsAreNot() {
+        backend.stubFor(post(urlEqualTo("/api/products/search")).willReturn(aResponse()
+                .withHeader(HttpHeaders.CONTENT_TYPE, MediaType.APPLICATION_JSON_VALUE)
+                .withBody("{\"content\":[]}")));
+
+        webTestClient.post().uri("/api/products/search")
+                .contentType(MediaType.APPLICATION_JSON).bodyValue("{}")
+                .exchange()
+                .expectStatus().isOk();
+        for (String path : List.of("/api/dashboard/store", "/api/dashboard/platform")) {
+            webTestClient.get().uri(path).exchange().expectStatus().isUnauthorized();
+            webTestClient.get().uri(path)
+                    .header(HttpHeaders.AUTHORIZATION, "Bearer " + USER_TOKEN)
+                    .exchange()
+                    .expectStatus().isForbidden();
+        }
+        webTestClient.post().uri("/api/dashboard/search")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + USER_TOKEN)
+                .contentType(MediaType.APPLICATION_JSON).bodyValue("{\"type\":\"USERS\"}")
+                .exchange()
+                .expectStatus().isForbidden();
+    }
+
+    @Test
     void plainUserCannotListUsers() {
         webTestClient.get().uri("/api/users")
                 .header(HttpHeaders.AUTHORIZATION, "Bearer " + USER_TOKEN)
@@ -231,6 +276,38 @@ class GatewayEdgeTest {
                 .header(HttpHeaders.AUTHORIZATION, "Bearer " + ADMIN_TOKEN)
                 .exchange()
                 .expectStatus().isForbidden();
+    }
+
+    @Test
+    void customerFeaturesNeedATokenAndStaffFeaturesAPermission() {
+        for (String path : List.of("/api/wishlist", "/api/returns", "/api/support/queries",
+                "/api/products/p-1/reviews/me")) {
+            webTestClient.get().uri(path).exchange().expectStatus().isUnauthorized();
+        }
+        for (String path : List.of("/api/coupons", "/api/coupons/SAVE10", "/api/payouts", "/api/payouts/balance",
+                "/api/payouts/balances", "/api/reviews")) {
+            webTestClient.get().uri(path)
+                    .header(HttpHeaders.AUTHORIZATION, "Bearer " + USER_TOKEN)
+                    .exchange()
+                    .expectStatus().isForbidden();
+        }
+        for (String path : List.of("/api/coupons", "/api/payouts", "/api/returns/r-1/accept",
+                "/api/returns/r-1/reject", "/api/support/queries/q-1/close")) {
+            webTestClient.post().uri(path)
+                    .header(HttpHeaders.AUTHORIZATION, "Bearer " + USER_TOKEN)
+                    .exchange()
+                    .expectStatus().isForbidden();
+        }
+        webTestClient.post().uri("/api/products/p-1/reviews").exchange().expectStatus().isUnauthorized();
+    }
+
+    @Test
+    void publicReviewsNeedNoToken() {
+        backend.stubFor(get(urlEqualTo("/api/products/p-1/reviews")).willReturn(aResponse()
+                .withHeader(HttpHeaders.CONTENT_TYPE, MediaType.APPLICATION_JSON_VALUE)
+                .withBody("{\"content\":[]}")));
+
+        webTestClient.get().uri("/api/products/p-1/reviews").exchange().expectStatus().isOk();
     }
 
     @Test

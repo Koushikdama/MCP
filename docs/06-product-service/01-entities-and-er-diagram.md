@@ -280,6 +280,33 @@ public class ProductAttribute extends BaseEntity {
 
 As in [04-database-strategy.md §2.2](../01-cross-cutting/04-database-strategy.md#22-base-entity-pattern): `@Id String id`, `@CreatedDate Instant createdAt`, `@LastModifiedDate Instant updatedAt`, `@Transient boolean isNew`, `markNew()`. Enable auditing with `@EnableR2dbcAuditing` on a config class.
 
+### 2.6 `reviews`
+
+Document id: UUID derived from `userId` and `productId`.
+
+| Field | Type | Description |
+|---|---|---|
+| `productId`, `vendorId`, `userId` | string | Product, its store, and the author |
+| `productName`, `authorName` | string | Copied when the review is created; first name only |
+| `rating` | int | 1–5 |
+| `title`, `comment` | string | Optional |
+| `status` | string | `VISIBLE` or `HIDDEN` |
+| `hiddenReason` | string | Set while hidden |
+| `createdAt`, `updatedAt` | timestamp | |
+
+The product document holds `ratingSum` and `ratingCount` of its visible reviews, changed in the same transaction as the review.
+
+### 2.7 `wishlist_items`
+
+Document id: UUID derived from `userId` and `productId`.
+
+| Field | Type | Description |
+|---|---|---|
+| `userId`, `productId` | string | Customer and saved product |
+| `productName` | string | Shown when the product is no longer visible |
+| `addedAt` | timestamp | Sort order |
+| `lastNotifiedAt` | timestamp | Last back-in-stock notification |
+
 ## 3. Enums
 
 | Enum | Values | Stored as | Notes |

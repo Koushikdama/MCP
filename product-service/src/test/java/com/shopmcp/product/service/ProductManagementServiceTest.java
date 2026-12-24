@@ -32,6 +32,7 @@ import com.shopmcp.product.entity.ProductStatus;
 import com.shopmcp.product.exception.CategoryNotLeafException;
 import com.shopmcp.product.exception.DownstreamUnavailableException;
 import com.shopmcp.product.exception.ErrorCode;
+import com.shopmcp.product.exception.ProductDeactivatedByAdminException;
 import com.shopmcp.product.exception.ProductNotFoundException;
 import com.shopmcp.product.exception.ShopException;
 import com.shopmcp.product.exception.SkuAlreadyExistsException;
@@ -80,7 +81,7 @@ class ProductManagementServiceTest {
     @BeforeEach
     void setUp() {
         ProductProperties properties = new ProductProperties(Duration.ofSeconds(60), 5,
-                new ProductProperties.Images(8, 2_097_152));
+                new ProductProperties.Images(8, 2_097_152), TestData.WISHLIST);
         service = new ProductManagementService(vendorContextService, productModerationService, categoryService,
                 productRepository, inventoryClient, new SlugGenerator(), timeSource, properties);
         lenient().when(timeSource.now()).thenReturn(NOW);
@@ -292,6 +293,38 @@ class ProductManagementServiceTest {
                 })
                 .verifyComplete();
         verifyNoInteractions(productModerationService);
+    }
+
+    @Test
+    void ownerCannotActivateProductAnAdminDeactivated() {
+        Product existing = TestData.product(PRODUCT_ID, VENDOR_A, AUDIO).withModeratedStatus(ProductStatus.INACTIVE,
+                NOW);
+        givenOwnerStatusUpdate(existing);
+
+        StepVerifier.create(service.changeStatus(VENDOR_A_USER, PRODUCT_ID,
+                        new UpdateProductStatusRequest(ProductStatus.ACTIVE, null)))
+                .expectError(ProductDeactivatedByAdminException.class)
+                .verify();
+    }
+
+    @Test
+    void ownerActivatesProductTheyDeactivated() {
+        Product existing = TestData.product(PRODUCT_ID, VENDOR_A, AUDIO).withStatus(ProductStatus.INACTIVE, NOW);
+        givenOwnerStatusUpdate(existing);
+        when(categoryService.findById(AUDIO)).thenReturn(Mono.empty());
+
+        StepVerifier.create(service.changeStatus(VENDOR_A_USER, PRODUCT_ID,
+                        new UpdateProductStatusRequest(ProductStatus.ACTIVE, null)))
+                .assertNext(response -> assertThat(response.status()).isEqualTo("ACTIVE"))
+                .verifyComplete();
+    }
+
+    private void givenOwnerStatusUpdate(Product existing) {
+        when(productRepository.findByIdAndVendorId(PRODUCT_ID, VENDOR_A)).thenReturn(Mono.just(existing));
+        when(productRepository.update(eq(PRODUCT_ID), any())).thenAnswer(invocation -> {
+            UnaryOperator<Product> mutation = invocation.getArgument(1);
+            return Mono.fromCallable(() -> mutation.apply(existing));
+        });
     }
 
     @Test

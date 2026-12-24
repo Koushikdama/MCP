@@ -18,10 +18,10 @@ public class RefundNotAllowedException extends ShopException {
                 + ". Only SUCCEEDED payments can be refunded.");
     }
 
-    public static RefundNotAllowedException amountMismatch(Payment payment, BigDecimal requested) {
+    public static RefundNotAllowedException amountTooHigh(Payment payment, BigDecimal requested) {
         return new RefundNotAllowedException("Refund amount " + requested.toPlainString()
-                + " must equal the refundable amount " + payment.refundableAmount().toPlainString()
-                + " (full refunds only).");
+                + " exceeds the refundable amount " + payment.refundableAmount().toPlainString()
+                + ".");
     }
 
     public static RefundNotAllowedException alreadyRefunded(Payment payment) {

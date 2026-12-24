@@ -8,10 +8,12 @@ import java.util.Optional;
 
 public record Product(String id, String vendorId, String categoryId, String sku, String name, String slug,
                       String description, String brand, BigDecimal price, BigDecimal mrp, String currency,
-                      ProductStatus status, boolean vendorActive, List<ProductAttribute> attributes,
-                      List<ProductImage> images, long version, Instant createdAt, Instant updatedAt) {
+                      ProductStatus status, boolean vendorActive, boolean deactivatedByAdmin,
+                      List<ProductAttribute> attributes, List<ProductImage> images, long version,
+                      Instant createdAt, Instant updatedAt, ProductRating rating) {
 
     public Product {
+        rating = rating == null ? ProductRating.NONE : rating;
         attributes = attributes == null ? List.of() : List.copyOf(attributes);
         images = images == null ? List.of() : images.stream()
                 .sorted(Comparator.comparingInt(ProductImage::displayOrder))
@@ -36,18 +38,25 @@ public record Product(String id, String vendorId, String categoryId, String sku,
 
     public Product withStatus(ProductStatus newStatus, Instant now) {
         return new Product(id, vendorId, categoryId, sku, name, slug, description, brand, price, mrp, currency,
-                newStatus, vendorActive, attributes, images, version + 1, createdAt, now);
+                newStatus, vendorActive, deactivatedByAdmin, attributes, images, version + 1, createdAt, now, rating);
+    }
+
+    public Product withModeratedStatus(ProductStatus newStatus, Instant now) {
+        return new Product(id, vendorId, categoryId, sku, name, slug, description, brand, price, mrp, currency,
+                newStatus, vendorActive, newStatus == ProductStatus.INACTIVE, attributes, images, version + 1,
+                createdAt, now, rating);
     }
 
     public Product withEditableFields(EditableFields fields, Instant now) {
         return new Product(id, vendorId, fields.categoryId(), sku, fields.name(), slug, fields.description(),
-                fields.brand(), fields.price(), fields.mrp(), currency, status, vendorActive, fields.attributes(),
-                images, version + 1, createdAt, now);
+                fields.brand(), fields.price(), fields.mrp(), currency, status, vendorActive, deactivatedByAdmin,
+                fields.attributes(), images, version + 1, createdAt, now, rating);
     }
 
     public Product withImages(List<ProductImage> newImages) {
         return new Product(id, vendorId, categoryId, sku, name, slug, description, brand, price, mrp, currency,
-                status, vendorActive, attributes, newImages, version, createdAt, updatedAt);
+                status, vendorActive, deactivatedByAdmin, attributes, newImages, version, createdAt, updatedAt,
+                rating);
     }
 
     public record EditableFields(String name, String description, String brand, BigDecimal price, BigDecimal mrp,

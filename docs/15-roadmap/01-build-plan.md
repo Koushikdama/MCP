@@ -94,4 +94,4 @@ Testcontainers integration tests per service, WireMock client tests, ArchUnit la
 | Redis | Distributed rate limiting, caching vendor lookups |
 | React frontend | Customer, vendor and admin UIs + chat widget |
 | Kubernetes + CI/CD | Deploy, autoscale, health probes already in place |
-| Vendor payouts, reviews, coupons, GST invoices | Business features |
+| GST invoices | Business feature. Vendor payouts, reviews, returns, coupons, customer queries and wishlist are built |

@@ -215,6 +215,7 @@ curl -s http://localhost:8080/api/cart -H "Authorization: Bearer $TOKEN"
 ```
 
 `400 MAX_QUANTITY_EXCEEDED` example `detail`: `"You already have 8 of this product in your cart. The maximum is 10 per product."`
+`409 OWN_PRODUCT`: a caller with `store:manage` cannot add a product of their own store. The check is skipped while vendor-service is down, because checkout repeats it.
 
 **curl example**
 ```bash

@@ -202,7 +202,7 @@ sequenceDiagram
     end
     Note over M,GW: the user opens the link, it goes to the gateway (§7.1)
 ```
-**Notes:** the gateway holds only the Web API key, so it cannot create Firebase users or set claims; that stays in user-service with the Admin SDK. Sign‑up returns **no tokens**: the user signs in on the OAuth2 page (§8) after verifying. A failure to send the email never undoes the account. The resend endpoint returns `401 INVALID_CREDENTIALS` for a wrong password and `429 RATE_LIMITED` when Firebase throttles verification emails. Every Firebase or user-service call has the `shopmcp.gateway.firebase-auth.timeout` (5 s) limit; unreachable → `503 DOWNSTREAM_UNAVAILABLE`, too slow → `504 DOWNSTREAM_TIMEOUT`.
+**Notes:** the gateway holds only the Web API key, so it cannot create Firebase users or set claims; that stays in user-service with the Admin SDK. Sign‑up returns **no tokens**: the user signs in on the OAuth2 page (§8) after verifying. A failure to send the email never undoes the account. The resend endpoint returns `401 INVALID_CREDENTIALS` for a wrong password and `429 RATE_LIMITED` when Firebase throttles verification emails. Every Firebase or user-service call has the `shopmcp.gateway.firebase-auth.timeout` (15 s) limit; unreachable → `503 DOWNSTREAM_UNAVAILABLE`, too slow → `504 DOWNSTREAM_TIMEOUT`.
 
 ### 7.1 Opening the verification link (`GET /oauth2/email-action`)
 

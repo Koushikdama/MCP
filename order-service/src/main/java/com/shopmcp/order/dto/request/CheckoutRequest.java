@@ -7,5 +7,7 @@ import jakarta.validation.constraints.Size;
 
 public record CheckoutRequest(
         @NotBlank @Pattern(regexp = RequestPatterns.UUID, message = RequestPatterns.UUID_MESSAGE) String addressId,
-        @Size(max = 500) String note) {
+        @Size(max = 500) String note,
+        @Pattern(regexp = RequestPatterns.COUPON_CODE, message = RequestPatterns.COUPON_CODE_MESSAGE)
+        String couponCode) {
 }

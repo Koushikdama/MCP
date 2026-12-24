@@ -4,8 +4,10 @@ import com.shopmcp.product.client.dto.AvailabilityDto;
 import com.shopmcp.product.client.dto.AvailabilityRequestDto;
 import com.shopmcp.product.client.dto.CreateInventoryRequestDto;
 import com.shopmcp.product.client.dto.InventoryDto;
+import com.shopmcp.product.config.DownstreamProperties;
 import com.shopmcp.product.config.ServiceUrls;
 import com.shopmcp.product.exception.DownstreamUnavailableException;
+import java.time.Duration;
 import java.util.Collection;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Component;
@@ -22,11 +24,14 @@ public class InventoryClient {
 
     private final WebClient webClient;
     private final DownstreamGuard guard;
+    private final Duration createTimeout;
 
     public InventoryClient(InternalWebClientFactory webClientFactory, ServiceUrls serviceUrls,
-                           DownstreamGuard guard) {
-        this.webClient = webClientFactory.create(serviceUrls.inventoryService());
+                           DownstreamGuard guard, DownstreamProperties downstreamProperties) {
+        this.webClient = webClientFactory.create(serviceUrls.inventoryService(),
+                downstreamProperties.inventoryResponseTimeout());
         this.guard = guard;
+        this.createTimeout = downstreamProperties.inventoryCreateTimeout();
     }
 
     public Mono<InventoryDto> createInventory(CreateInventoryRequestDto request) {
@@ -39,7 +44,7 @@ public class InventoryClient {
                         error -> Mono.just(InventoryDto.created(request)))
                 .onErrorMap(DownstreamErrors::isUnexpectedResponse,
                         error -> new DownstreamUnavailableException(SERVICE, error));
-        return guard.idempotentWrite(SERVICE, call, DownstreamGuard.DEFAULT_TIMEOUT);
+        return guard.idempotentWrite(SERVICE, call, createTimeout);
     }
 
     public Flux<AvailabilityDto> findAvailability(Collection<String> productIds) {

@@ -5,6 +5,7 @@ import com.google.cloud.firestore.DocumentSnapshot;
 import com.shopmcp.product.entity.Product;
 import com.shopmcp.product.entity.ProductAttribute;
 import com.shopmcp.product.entity.ProductImage;
+import com.shopmcp.product.entity.ProductRating;
 import com.shopmcp.product.entity.ProductStatus;
 import com.shopmcp.product.repository.support.FirestoreValues;
 import com.shopmcp.product.util.SearchTokens;
@@ -30,6 +31,7 @@ final class ProductDocuments {
     static final String CURRENCY = "currency";
     static final String STATUS = "status";
     static final String VENDOR_ACTIVE = "vendorActive";
+    static final String DEACTIVATED_BY_ADMIN = "deactivatedByAdmin";
     static final String ATTRIBUTES = "attributes";
     static final String IMAGES = "images";
     static final String SEARCH_TOKENS = "searchTokens";
@@ -37,6 +39,8 @@ final class ProductDocuments {
     static final String VERSION = "version";
     static final String CREATED_AT = "createdAt";
     static final String UPDATED_AT = "updatedAt";
+    static final String RATING_SUM = "ratingSum";
+    static final String RATING_COUNT = "ratingCount";
     static final String GUARD_PRODUCT_ID = "productId";
 
     private static final String ATTRIBUTE_NAME = "name";
@@ -72,6 +76,7 @@ final class ProductDocuments {
         document.put(CURRENCY, product.currency());
         document.put(STATUS, product.status().name());
         document.put(VENDOR_ACTIVE, product.vendorActive());
+        document.put(DEACTIVATED_BY_ADMIN, product.deactivatedByAdmin());
         document.put(ATTRIBUTES, product.attributes().stream().map(ProductDocuments::attributeDocument).toList());
         document.put(IMAGES, product.images().stream().map(ProductDocuments::imageDocument).toList());
         document.put(SEARCH_TOKENS, SearchTokens.tokenize(product.name(), product.brand(), product.description()));
@@ -79,7 +84,17 @@ final class ProductDocuments {
         document.put(VERSION, product.version());
         document.put(CREATED_AT, FirestoreValues.timestamp(product.createdAt()));
         document.put(UPDATED_AT, FirestoreValues.timestamp(product.updatedAt()));
+        document.putAll(ratingDocument(product.rating()));
         return document;
+    }
+
+    static Map<String, Object> ratingDocument(ProductRating rating) {
+        return Map.of(RATING_SUM, rating.sum(), RATING_COUNT, rating.count());
+    }
+
+    static ProductRating rating(DocumentSnapshot snapshot) {
+        return new ProductRating(FirestoreValues.longValue(snapshot, RATING_SUM),
+                FirestoreValues.longValue(snapshot, RATING_COUNT));
     }
 
     static Map<String, Object> toGuard(Product product) {
@@ -100,11 +115,13 @@ final class ProductDocuments {
                 snapshot.getString(CURRENCY),
                 FirestoreValues.enumValue(snapshot, STATUS, ProductStatus.class),
                 FirestoreValues.bool(snapshot, VENDOR_ACTIVE),
+                FirestoreValues.bool(snapshot, DEACTIVATED_BY_ADMIN),
                 maps(snapshot.get(ATTRIBUTES)).stream().map(ProductDocuments::attribute).toList(),
                 maps(snapshot.get(IMAGES)).stream().map(ProductDocuments::image).toList(),
                 FirestoreValues.longValue(snapshot, VERSION),
                 FirestoreValues.instant(snapshot, CREATED_AT),
-                FirestoreValues.instant(snapshot, UPDATED_AT));
+                FirestoreValues.instant(snapshot, UPDATED_AT),
+                rating(snapshot));
     }
 
     private static Map<String, Object> attributeDocument(ProductAttribute attribute) {

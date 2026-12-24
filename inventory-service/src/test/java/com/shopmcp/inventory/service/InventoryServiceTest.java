@@ -13,6 +13,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.shopmcp.inventory.client.NotificationClient;
+import com.shopmcp.inventory.client.ProductClient;
 import com.shopmcp.inventory.dto.request.AdjustStockRequest;
 import com.shopmcp.inventory.dto.request.CreateInventoryRequest;
 import com.shopmcp.inventory.dto.request.RestockRequest;
@@ -59,11 +60,15 @@ class InventoryServiceTest {
     @Mock
     private NotificationClient notificationClient;
 
+    @Mock
+    private ProductClient productClient;
+
     private InventoryService service;
 
     @BeforeEach
     void setUp() {
         service = new InventoryService(runner, inventoryItems, new LowStockService(notificationClient),
+                new BackInStockService(productClient),
                 Fixtures.properties(), Fixtures.CLOCK);
     }
 

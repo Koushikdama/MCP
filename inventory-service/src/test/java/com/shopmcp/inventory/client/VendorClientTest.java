@@ -53,7 +53,8 @@ class VendorClientTest {
     void setUp() {
         server.resetAll();
         client = new VendorClient(new InternalWebClientFactory(WebClient.builder()), new DownstreamGuard(),
-                new ServiceUrls(server.baseUrl(), server.baseUrl()));
+                new ServiceUrls(server.baseUrl(), server.baseUrl(),
+                        server.baseUrl()));
     }
 
     @Test

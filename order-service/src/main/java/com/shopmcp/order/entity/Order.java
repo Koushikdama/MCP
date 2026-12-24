@@ -1,6 +1,7 @@
 package com.shopmcp.order.entity;
 
 import com.shopmcp.order.util.Ids;
+import com.shopmcp.order.util.Money;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -17,6 +18,8 @@ public class Order {
     private OrderStatus status;
     private CancellationReason cancellationReason;
     private BigDecimal subtotal;
+    private String couponCode;
+    private BigDecimal discount = Money.normalize(BigDecimal.ZERO);
     private BigDecimal shippingFee;
     private BigDecimal totalAmount;
     private String currency;
@@ -141,6 +144,22 @@ public class Order {
 
     public void setSubtotal(BigDecimal subtotal) {
         this.subtotal = subtotal;
+    }
+
+    public String getCouponCode() {
+        return couponCode;
+    }
+
+    public void setCouponCode(String couponCode) {
+        this.couponCode = couponCode;
+    }
+
+    public BigDecimal getDiscount() {
+        return discount;
+    }
+
+    public void setDiscount(BigDecimal discount) {
+        this.discount = discount;
     }
 
     public BigDecimal getShippingFee() {

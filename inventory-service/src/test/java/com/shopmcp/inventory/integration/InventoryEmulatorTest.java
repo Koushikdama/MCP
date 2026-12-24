@@ -7,6 +7,7 @@ import static com.github.tomakehurst.wiremock.client.WireMock.matchingJsonPath;
 import static com.github.tomakehurst.wiremock.client.WireMock.post;
 import static com.github.tomakehurst.wiremock.client.WireMock.postRequestedFor;
 import static com.github.tomakehurst.wiremock.client.WireMock.urlEqualTo;
+import static com.github.tomakehurst.wiremock.client.WireMock.urlPathMatching;
 import static com.github.tomakehurst.wiremock.core.WireMockConfiguration.wireMockConfig;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
@@ -16,13 +17,16 @@ import com.github.tomakehurst.wiremock.client.MappingBuilder;
 import com.shopmcp.inventory.config.InventoryProperties;
 import com.shopmcp.inventory.dto.request.CreateReservationRequest;
 import com.shopmcp.inventory.dto.request.StockItemRequest;
+import com.shopmcp.inventory.dto.request.StockReturnRequest;
 import com.shopmcp.inventory.dto.response.ReservationDto;
 import com.shopmcp.inventory.entity.InventoryItem;
 import com.shopmcp.inventory.entity.ReservationStatus;
 import com.shopmcp.inventory.exception.InsufficientStockException;
+import com.shopmcp.inventory.exception.ValidationException;
 import com.shopmcp.inventory.repository.InventoryItemRepository;
 import com.shopmcp.inventory.scheduler.ReservationExpiryJob;
 import com.shopmcp.inventory.service.ReservationService;
+import com.shopmcp.inventory.service.StockReturnService;
 import com.shopmcp.inventory.support.GatewayUser;
 import com.shopmcp.inventory.util.Ids;
 import java.time.Clock;
@@ -52,6 +56,7 @@ import reactor.test.StepVerifier;
 class InventoryEmulatorTest {
 
     private static final String NOTIFICATIONS = "/internal/notifications";
+    private static final String BACK_IN_STOCK = "/internal/products/.*/back-in-stock";
     private static final Duration TIMEOUT = Duration.ofSeconds(20);
     private static final WireMockServer remote = startRemote();
 
@@ -60,6 +65,9 @@ class InventoryEmulatorTest {
 
     @Autowired
     private ReservationService reservationService;
+
+    @Autowired
+    private StockReturnService stockReturnService;
 
     @Autowired
     private InventoryItemRepository inventoryItems;
@@ -78,6 +86,7 @@ class InventoryEmulatorTest {
         registry.add("shopmcp.firebase.project-id", () -> "demo-inventory-service-test");
         registry.add("shopmcp.services.vendor-service", remote::baseUrl);
         registry.add("shopmcp.services.notification-service", remote::baseUrl);
+        registry.add("shopmcp.services.product-service", remote::baseUrl);
     }
 
     @AfterAll
@@ -96,6 +105,8 @@ class InventoryEmulatorTest {
         remote.stubFor(post(urlEqualTo(NOTIFICATIONS)).willReturn(aResponse().withStatus(HttpStatus.ACCEPTED.value())
                 .withHeader(HttpHeaders.CONTENT_TYPE, MediaType.APPLICATION_JSON_VALUE)
                 .withBody("{\"accepted\":1}")));
+        remote.stubFor(post(urlPathMatching(BACK_IN_STOCK)).willReturn(aResponse()
+                .withStatus(HttpStatus.ACCEPTED.value())));
     }
 
     @Test
@@ -231,24 +242,98 @@ class InventoryEmulatorTest {
     }
 
     @Test
-    void expiryJobReleasesAbandonedReservations() {
+    void partialReturnsAreTrackedPerReturnAndNeverExceedTheReservedQuantity() {
+        String productId = createInventory(vendorA, 3, 0);
+        String orderId = committedOrder(productId, 3);
+        String firstReturn = Ids.newId();
+
+        partialReturn(orderId, firstReturn, productId, 1).expectStatus().isOk();
+        partialReturn(orderId, firstReturn, productId, 1).expectStatus().isOk()
+                .expectBody().jsonPath("$.returnedItems").isEqualTo(1);
+        assertStock(productId, 1, 0);
+        partialReturn(orderId, Ids.newId(), productId, 3).expectStatus().isBadRequest()
+                .expectBody().jsonPath("$.errors[0].field").isEqualTo("items[0]");
+        partialReturn(orderId, Ids.newId(), productId, 2).expectStatus().isOk();
+        assertStock(productId, 3, 0);
+        partialReturn(orderId, Ids.newId(), productId, 1).expectStatus().isBadRequest();
+        returns(orderId, List.of(line(productId, 1))).expectStatus().isBadRequest();
+        partialReturn(orderId, "nope", productId, 1).expectStatus().isBadRequest();
+
+        assertStock(productId, 3, 0);
+        awaitBackInStock(productId, 1);
+    }
+
+    @Test
+    void concurrentPartialReturnsCannotReturnMoreThanWasBought() {
         String productId = createInventory(vendorA, 5, 0);
+        String orderId = committedOrder(productId, 2);
+
+        StepVerifier.create(Flux.range(0, 4)
+                        .flatMap(attempt -> stockReturnService.returnStock(new StockReturnRequest(orderId,
+                                        List.of(new StockItemRequest(productId, 1)), Ids.newId()), null)
+                                .map(response -> true)
+                                .onErrorResume(ValidationException.class, error -> Mono.just(false)))
+                        .filter(Boolean::booleanValue)
+                        .count())
+                .expectNext(2L)
+                .expectComplete()
+                .verify(TIMEOUT);
+        assertStock(productId, 5, 0);
+    }
+
+    @Test
+    void onlyStockComingBackFromZeroIsAnnounced() {
+        String released = createInventory(vendorA, 2, 0);
+        release(reserve(released, 2)).expectStatus().isOk();
+        awaitBackInStock(released, 1);
+
+        String restocked = createInventory(vendorA, 0, 0);
+        asStoreOwner(vendorUserA).post().uri("/api/inventory/{productId}/restock", restocked)
+                .bodyValue(Map.of("quantity", 5)).exchange().expectStatus().isOk();
+        awaitBackInStock(restocked, 1);
+        asStoreOwner(vendorUserA).post().uri("/api/inventory/{productId}/restock", restocked)
+                .bodyValue(Map.of("quantity", 5)).exchange().expectStatus().isOk();
+        release(reserve(restocked, 3)).expectStatus().isOk();
+        asStoreOwner(vendorUserA).put().uri("/api/inventory/{productId}/adjust", restocked)
+                .bodyValue(Map.of("availableQuantity", 0, "reason", "Lost stock")).exchange()
+                .expectStatus().isOk();
+        asStoreOwner(vendorUserA).put().uri("/api/inventory/{productId}/adjust", restocked)
+                .bodyValue(Map.of("availableQuantity", 2, "reason", "Found stock")).exchange()
+                .expectStatus().isOk();
+        awaitBackInStock(restocked, 2);
+    }
+
+    @Test
+    void restockSucceedsWhenTheAnnouncementFails() {
+        String productId = createInventory(vendorA, 0, 0);
+        remote.stubFor(post(urlEqualTo("/internal/products/" + productId + "/back-in-stock"))
+                .willReturn(aResponse().withStatus(HttpStatus.INTERNAL_SERVER_ERROR.value())));
+
+        asStoreOwner(vendorUserA).post().uri("/api/inventory/{productId}/restock", productId)
+                .bodyValue(Map.of("quantity", 5)).exchange().expectStatus().isOk();
+        assertStock(productId, 5, 0);
+    }
+
+    @Test
+    void expiryJobReleasesAbandonedReservations() {
+        String productId = createInventory(vendorA, 2, 0);
         String orderId = Ids.newId();
         String reservationId = internalPost("/internal/inventory/reservations", Map.of("orderId", orderId,
                 "items", List.of(line(productId, 2)), "ttlMinutes", 1))
                 .expectStatus().isCreated()
                 .expectBody(ReservationDto.class).returnResult().getResponseBody().reservationId();
-        assertStock(productId, 3, 2);
+        assertStock(productId, 0, 2);
 
         ReservationExpiryJob job = new ReservationExpiryJob(reservationService, properties,
                 Clock.offset(Clock.systemUTC(), Duration.ofHours(1)));
         StepVerifier.create(job.releaseExpired()).expectComplete().verify(TIMEOUT);
 
-        assertStock(productId, 5, 0);
+        assertStock(productId, 2, 0);
         release(reservationId).expectStatus().isOk().expectBody().jsonPath("$.status").isEqualTo("EXPIRED");
         commit(reservationId).expectStatus().isEqualTo(HttpStatus.CONFLICT);
         StepVerifier.create(job.releaseExpired()).expectComplete().verify(TIMEOUT);
-        assertStock(productId, 5, 0);
+        assertStock(productId, 2, 0);
+        awaitBackInStock(productId, 1);
     }
 
     @Test
@@ -343,6 +428,27 @@ class InventoryEmulatorTest {
                 .expectBody()
                 .jsonPath("$.totalElements").isEqualTo(1)
                 .jsonPath("$.content[0].productId").isEqualTo(productId);
+    }
+
+    private String committedOrder(String productId, int quantity) {
+        String orderId = Ids.newId();
+        String reservationId = internalPost("/internal/inventory/reservations", Map.of("orderId", orderId,
+                "items", List.of(line(productId, quantity))))
+                .expectStatus().isCreated()
+                .expectBody(ReservationDto.class).returnResult().getResponseBody().reservationId();
+        commit(reservationId).expectStatus().isOk();
+        return orderId;
+    }
+
+    private WebTestClient.ResponseSpec partialReturn(String orderId, String returnId, String productId,
+                                                     int quantity) {
+        return internalPost("/internal/inventory/returns", Map.of("orderId", orderId, "returnId", returnId,
+                "items", List.of(line(productId, quantity))));
+    }
+
+    private void awaitBackInStock(String productId, int expected) {
+        await().atMost(TIMEOUT).untilAsserted(() -> remote.verify(expected,
+                postRequestedFor(urlEqualTo("/internal/products/" + productId + "/back-in-stock"))));
     }
 
     private void awaitLowStockNotifications(String productId, int expected) {

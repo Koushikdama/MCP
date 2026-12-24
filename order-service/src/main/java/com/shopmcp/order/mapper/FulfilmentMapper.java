@@ -25,7 +25,8 @@ public class FulfilmentMapper {
         return new FulfilmentResponse(fulfilment.id(), fulfilment.orderId(), fulfilment.orderNumber(),
                 fulfilment.orderStatus(), fulfilment.placedAt(), fulfilment.confirmedAt(), fulfilment.vendorId(),
                 full ? fulfilment.userId() : null, fulfilment.productId(), fulfilment.productName(),
-                fulfilment.imageUrl(), fulfilment.sku(), fulfilment.quantity(), fulfilment.unitPrice(),
+                fulfilment.imageUrl(), fulfilment.sku(), fulfilment.quantity(),
+                fulfilment.returnedQuantity(), fulfilment.unitPrice(),
                 fulfilment.lineTotal(), fulfilment.currency(), fulfilment.status(), fulfilment.carrier(),
                 fulfilment.trackingNumber(), fulfilment.shippedAt(), fulfilment.deliveredAt(),
                 orderMapper.toAddressResponse(fulfilment.shippingAddress()));

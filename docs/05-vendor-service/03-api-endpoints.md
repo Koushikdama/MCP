@@ -20,6 +20,9 @@ All errors use RFC 9457 Problem Details (see [01-api-conventions.md §4.2](../01
 | 9 | POST | `/api/vendors/{vendorId}/reactivate` | `vendors-manage` | 🔑 `vendors:manage` | Reactivate a suspended vendor (shows products) |
 | 10 | GET | `/internal/vendors/by-user/{userId}` | not routed | Internal | Vendor of a user (any status) |
 | 11 | POST | `/internal/vendors/batch` | not routed | Internal | Vendors by ids (max 100) |
+| 12 | POST | `/internal/vendors/search` | not routed | Internal | Search vendors by text, status and application date (order-service dashboard) |
+| 13 | GET | `/internal/vendors/summary` | not routed | Internal | Vendor counts by status, `appliedInPeriod` for `from` and `to` (order-service dashboard) |
+| 14 | PUT | `/internal/vendors/{vendorId}/rating` | not routed | Internal | Store the rating of a store (product-service) |
 
 ### Security configuration notes
 
@@ -654,6 +657,7 @@ Every moderation call returns the full view of `VendorDetailResponse` (the same 
 | 404 | `VENDOR_NOT_FOUND` | Unknown id |
 | 404 | `USER_NOT_FOUND` | user-service doesn't know the vendor's user |
 | 409 | `INVALID_VENDOR_STATE` | Status is not `PENDING`, or concurrent modification |
+| 409 | `CANNOT_APPROVE_OWN_STORE` | The caller owns this store. Another admin must approve it |
 | 503 | `DOWNSTREAM_UNAVAILABLE` | user-service down / circuit open |
 | 504 | `DOWNSTREAM_TIMEOUT` | user-service timed out |
 
@@ -903,6 +907,7 @@ curl -s -X POST http://localhost:8080/api/vendors/5e8f2a7b-1c3d-4e9f-a0b1-c2d3e4
 | 400 | `VALIDATION_FAILED` | `vendorId` is not a UUID |
 | 404 | `VENDOR_NOT_FOUND` | Unknown id |
 | 409 | `INVALID_VENDOR_STATE` | Status is not `SUSPENDED`, or concurrent modification |
+| 409 | `CANNOT_APPROVE_OWN_STORE` | The caller owns this store. Another admin must reactivate it |
 | 503 | `DOWNSTREAM_UNAVAILABLE` | product-service down / circuit open |
 | 504 | `DOWNSTREAM_TIMEOUT` | product-service timed out |
 
@@ -1025,3 +1030,34 @@ curl -s -X POST http://localhost:8082/internal/vendors/batch \
   -H "Content-Type: application/json" \
   -d '{"vendorIds":["5e8f2a7b-1c3d-4e9f-a0b1-c2d3e4f5a6b7","8d4c2b1a-9e7f-4a6b-b5c4-d3e2f1a0b9c8"]}'
 ```
+
+---
+
+### 14. Update the store rating
+
+| | |
+|---|---|
+| Method & path | `PUT /internal/vendors/{vendorId}/rating` |
+| Via gateway | — (blocked). Direct: `http://localhost:8082/internal/vendors/{vendorId}/rating` |
+| Access | Internal. Called by product-service after a review is created, edited, hidden, shown or deleted |
+| Idempotent | yes (absolute values) |
+
+**Request body**
+
+```json
+{ "average": 4.7, "count": 3 }
+```
+
+| Field | Type | Required | Rules |
+|---|---|---|---|
+| `average` | decimal | yes | 0.0–5.0, one decimal |
+| `count` | int | yes | ≥ 0 |
+
+**Success response** — `204 No Content`
+
+**Error responses**
+
+| Status | Code | When |
+|---|---|---|
+| 400 | `VALIDATION_FAILED` | A value is missing or out of range, or the id is not a UUID |
+| 404 | `VENDOR_NOT_FOUND` | Unknown vendor |

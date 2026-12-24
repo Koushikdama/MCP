@@ -32,6 +32,11 @@ final class DocumentValues {
         return data.get(field) instanceof Number number ? Money.fromMinorUnits(number.longValue()) : null;
     }
 
+    static BigDecimal moneyOrZero(Map<String, Object> data, String field) {
+        BigDecimal amount = money(data, field);
+        return amount == null ? Money.normalize(BigDecimal.ZERO) : amount;
+    }
+
     static Long minorUnits(BigDecimal amount) {
         return FirestoreValues.minorUnits(amount);
     }

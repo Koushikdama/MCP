@@ -18,7 +18,8 @@ vendor-service owns **vendor applications and store profiles**. A signed‑in us
 - Products, stock and orders. product-service, inventory-service and order-service check `VendorStatus == APPROVED` themselves through `GET /internal/vendors/by-user/{userId}`.
 - Product visibility flags. product-service stores `vendor_active` on each product. vendor-service only calls the visibility endpoint.
 - Delivering notifications. notification-service builds and stores them.
-- Ratings, payouts and settlements (non‑goals in this phase). Public responses carry a rating placeholder.
+- Reviews. product-service owns them and pushes the store's average and count here; this service only stores and shows them.
+- Payouts and settlements (order-service).
 
 ## 3. At a glance
 
@@ -48,6 +49,7 @@ vendor-service owns **vendor applications and store profiles**. A signed‑in us
 |---|---|---|
 | product-service | `GET /internal/vendors/by-user/{userId}` | Resolve the vendor (and check `APPROVED`) on vendor product writes |
 | product-service | `POST /internal/vendors/batch` | Store names for product listings |
+| product-service | `PUT /internal/vendors/{vendorId}/rating` | Store the average and count of the visible reviews after a review changes |
 | inventory-service | `GET /internal/vendors/by-user/{userId}` | Ownership on vendor inventory endpoints |
 | order-service | `GET /internal/vendors/by-user/{userId}` | Ownership on vendor order endpoints |
 | notification-service | `POST /internal/vendors/batch` | Resolve `recipientType=VENDOR` → `userId` |
@@ -80,7 +82,7 @@ shopmcp:
     product-service: http://localhost:8083
     notification-service: http://localhost:8088
   downstream:
-    timeout: 2s
+    timeout: 5s
 
 management:
   endpoints:
@@ -208,6 +210,8 @@ vendor-service/src/main/java/com/shopmcp/vendor/
    | suspend | `APPROVED` | `SUSPENDED` | required |
    | reactivate | `SUSPENDED` | `APPROVED` | — |
 
+   An admin cannot approve or reactivate the store they own → `409 CANNOT_APPROVE_OWN_STORE`.
+
 9. **Every status change writes one `vendor_status_history` row** in the **same DB transaction** as the `vendors` update (`changed_by` = acting user id from `X-User-Id`).
 10. **Never make an HTTP call inside a DB transaction.** For admin actions with a remote side effect, the remote (idempotent) call runs first, then the local transaction commits. A failure between the two leaves the system *closer to the admin's intended state*, and re‑running the same action is allowed (local status is unchanged) and converges. See [04-sequence-flows.md §3](04-sequence-flows.md#3-approve-vendor).
 11. **The `VENDOR` role is kept on suspension.** Other services block suspended vendors by checking `status == APPROVED`, which takes effect immediately, whereas a role change would only apply on the next token refresh.
@@ -224,6 +228,7 @@ vendor-service/src/main/java/com/shopmcp/vendor/
 
 14. **Access is decided at the gateway, not in this service.** Rules: `catalog-public` (GET `/api/vendors`, `/api/vendors/*`, public; the service widens the view when `vendors:read` is forwarded), `vendor-apply` (POST `/api/vendors/apply`, `vendors:apply:own`), `vendor-application-read` (GET `/api/vendors/me`, `vendors:apply:own`), `vendor-store-update` (PUT `/api/vendors/me`, `store:manage`), `vendors-manage` (POST `/api/vendors/{vendorId}/approve|reject|suspend|reactivate`, `vendors:manage`). A missing permission → `403 FORBIDDEN` from the gateway. vendor-service has no `@PreAuthorize` or role checks and validates no token. `GatewayUserFilter` builds the `CurrentUser` from the headers the gateway sets (`X-User-Id`, `X-User-Email`, `X-User-Name`, `X-User-Roles`, `X-User-Permissions`); without `X-User-Id` the caller is anonymous and `apply` / `me` return `401 UNAUTHORIZED`. `X-User-Permissions` is read even without `X-User-Id`, so it alone widens the directory view; this is safe only because the gateway strips client-sent `X-User-*` headers and `server.address: 127.0.0.1` keeps the service off the public network. `approved_by` / `changed_by` store the acting user's id whatever role granted the permission. See [07-roles-and-permissions.md](../01-cross-cutting/07-roles-and-permissions.md).
 15. Internal `POST /internal/vendors/batch` accepts at most 100 ids and silently omits unknown ones. Internal lookups return the vendor **in any status**. Callers decide what each status means.
+16. **The store rating is written only by `PUT /internal/vendors/{vendorId}/rating`.** The values are absolute, so a repeat is harmless. The write does not raise `version`, and every other vendor write keeps the stored rating, so a profile edit or a moderation action never overwrites a newer rating. A store without reviews shows `0.0` and `0`.
 
 ## 8. Scheduled jobs
 

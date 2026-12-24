@@ -21,7 +21,8 @@ public class RouteConfig {
 
     private static final Duration DEFAULT_TIMEOUT = Duration.ofSeconds(5);
     private static final Duration IMAGE_TIMEOUT = Duration.ofSeconds(30);
-    private static final Duration ORDER_TIMEOUT = Duration.ofSeconds(15);
+    private static final Duration ORDER_TIMEOUT = Duration.ofSeconds(30);
+    private static final Duration WRITE_TIMEOUT = Duration.ofSeconds(15);
     private static final long CONNECT_TIMEOUT_MILLIS = 1_000;
     private static final DataSize MAX_IMAGE_REQUEST_SIZE = DataSize.ofMegabytes(3);
     private static final int GET_RETRIES = 2;
@@ -32,22 +33,24 @@ public class RouteConfig {
         RouteLocatorBuilder.Builder routes = builder.routes()
                 .route("users", route -> standard(route.path("/api/users", "/api/users/**", "/api/roles",
                         "/api/roles/**", "/api/permissions")
-                        .filters(filters -> protect(filters, "user-service")), urls.userService(), DEFAULT_TIMEOUT))
+                        .filters(filters -> protect(filters, "user-service")), urls.userService(), WRITE_TIMEOUT))
                 .route("vendors", route -> standard(route.path("/api/vendors", "/api/vendors/**")
-                        .filters(filters -> protect(filters, "vendor-service")), urls.vendorService(), DEFAULT_TIMEOUT))
+                        .filters(filters -> protect(filters, "vendor-service")), urls.vendorService(), WRITE_TIMEOUT))
                 .route("product-images", route -> standard(route.path("/api/products/*/images", "/api/products/*/images/**")
                         .filters(filters -> protect(filters, "product-service")
                                 .setRequestSize(MAX_IMAGE_REQUEST_SIZE)), urls.productService(), IMAGE_TIMEOUT))
                 .route("products", route -> standard(route.path("/api/products", "/api/products/**",
-                        "/api/categories", "/api/categories/**")
-                        .filters(filters -> protect(filters, "product-service")), urls.productService(), DEFAULT_TIMEOUT))
+                        "/api/categories", "/api/categories/**", "/api/reviews", "/api/reviews/**", "/api/wishlist",
+                        "/api/wishlist/**")
+                        .filters(filters -> protect(filters, "product-service")), urls.productService(), WRITE_TIMEOUT))
                 .route("inventory", route -> standard(route.path("/api/inventory", "/api/inventory/**")
                         .filters(filters -> protect(filters, "inventory-service")), urls.inventoryService(),
-                        DEFAULT_TIMEOUT))
+                        WRITE_TIMEOUT))
                 .route("cart", route -> standard(route.path("/api/cart/**")
-                        .filters(filters -> protect(filters, "cart-service")), urls.cartService(), DEFAULT_TIMEOUT))
+                        .filters(filters -> protect(filters, "cart-service")), urls.cartService(), WRITE_TIMEOUT))
                 .route("orders", route -> standard(route.path("/api/orders", "/api/orders/**",
-                        "/api/fulfilments", "/api/fulfilments/**")
+                        "/api/fulfilments", "/api/fulfilments/**", "/api/dashboard/**", "/api/returns", "/api/returns/**",
+                        "/api/coupons", "/api/coupons/**", "/api/payouts", "/api/payouts/**", "/api/support/**")
                         .filters(filters -> protect(filters, "order-service")), urls.orderService(), ORDER_TIMEOUT))
                 .route("payments", route -> standard(route.path("/api/payments", "/api/payments/**")
                         .filters(filters -> protect(filters, "payment-service")), urls.paymentService(),

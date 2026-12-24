@@ -32,6 +32,7 @@ import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -40,6 +41,7 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.http.HttpStatus;
 import reactor.core.publisher.Mono;
+import reactor.core.publisher.Sinks;
 import reactor.test.StepVerifier;
 
 @ExtendWith(MockitoExtension.class)
@@ -133,6 +135,23 @@ class AuthServiceTest {
         verify(identityClient).createUser(identity.capture());
         verify(identityClient).deleteUser(identity.getValue().uid());
         verify(notificationPublisher, never()).welcome(any());
+    }
+
+    @Test
+    void signupFinishesWhenTheCallerDisconnects() {
+        Sinks.Empty<Void> claims = Sinks.empty();
+        AtomicBoolean stored = new AtomicBoolean();
+        when(identityClient.createUser(any())).thenAnswer(call -> Mono.just(call.<NewIdentity>getArgument(0).uid()));
+        when(identityClient.setClaims(anyString(), anyList(), anyList())).thenReturn(claims.asMono());
+        when(userRepository.create(any())).thenReturn(Mono.fromRunnable(() -> stored.set(true)));
+        when(notificationPublisher.welcome(any())).thenReturn(Mono.empty());
+
+        authService.signup(signup("asha@example.com", PASSWORD)).subscribe().dispose();
+        assertThat(stored).isFalse();
+        claims.tryEmitEmpty();
+
+        assertThat(stored).isTrue();
+        verify(notificationPublisher).welcome(any());
     }
 
     @Test

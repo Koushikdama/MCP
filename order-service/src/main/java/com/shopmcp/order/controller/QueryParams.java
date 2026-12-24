@@ -5,11 +5,13 @@ import com.shopmcp.order.validation.RequestPatterns;
 import java.time.Instant;
 import java.time.format.DateTimeParseException;
 import java.util.Arrays;
+import java.util.UUID;
 import java.util.regex.Pattern;
 
 final class QueryParams {
 
     private static final Pattern UUID = Pattern.compile(RequestPatterns.UUID);
+    private static final Pattern COUPON_CODE = Pattern.compile(RequestPatterns.COUPON_CODE);
     private static final String ENUM_MESSAGE = "must be one of ";
     private static final String INSTANT_MESSAGE = "must be an ISO-8601 instant";
     private static final String ORDER_MESSAGE = "must be after from";
@@ -48,6 +50,13 @@ final class QueryParams {
     static String uuid(String value, String parameter) {
         if (value == null || !UUID.matcher(value).matches()) {
             throw new ValidationException(parameter, RequestPatterns.UUID_MESSAGE, value);
+        }
+        return value;
+    }
+
+    static String couponCode(String value) {
+        if (!COUPON_CODE.matcher(value).matches()) {
+            throw new ValidationException("code", RequestPatterns.COUPON_CODE_MESSAGE, value);
         }
         return value;
     }

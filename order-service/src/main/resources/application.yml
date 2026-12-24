@@ -39,8 +39,16 @@ shopmcp:
       stale-claim-after: 2m
       cleanup-cron: "0 0 * * * *"
       cleanup-batch-size: 1000
+    returns:
+      window: 7d
+      retry-after: 2m
+      retry-batch-size: 50
+      retry-delay: 60s
+    payouts:
+      commission-percent: 10.00
+      max-earnings-per-payout: 200
   clients:
-    default-timeout: 2s
+    default-timeout: 5s
     payment-timeout: 5s
     vendor-cache-ttl: 60s
     vendor-cache-size: 10000

@@ -281,7 +281,7 @@ sequenceDiagram
 **Notes**
 - Replays return the payment's **current** state, not a stored response. For a refund that is always `REFUNDED`, which is exactly what order-service needs.
 - `REFUND_NOT_ALLOWED` is logged at WARN with `paymentId`, `status` and the requested amount.
-- Partial refunds are out of scope for v1. The `refunded_amount` column and the 1‑to‑many `refunds` table let v2 relax rule 11 without a schema change.
+- Partial refunds (customer returns) use the same flow. The payment becomes `REFUNDED` only when `refunded_amount` reaches the full amount.
 
 ## 8. Concurrent refunds
 

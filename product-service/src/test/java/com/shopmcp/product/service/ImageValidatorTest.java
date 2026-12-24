@@ -4,13 +4,14 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import com.shopmcp.product.config.ProductProperties;
 import com.shopmcp.product.entity.ImageType;
+import com.shopmcp.product.support.TestData;
 import java.time.Duration;
 import org.junit.jupiter.api.Test;
 
 class ImageValidatorTest {
 
     private final ImageValidator validator = new ImageValidator(new ProductProperties(Duration.ofSeconds(60), 5,
-            new ProductProperties.Images(8, 2_097_152)));
+            new ProductProperties.Images(8, 2_097_152), TestData.WISHLIST));
 
     @Test
     void detectsJpegPngAndWebp() {

@@ -71,7 +71,7 @@ class ProductImageServiceTest {
     @BeforeEach
     void setUp() {
         ProductProperties properties = new ProductProperties(Duration.ofSeconds(60), 5,
-                new ProductProperties.Images(8, MAX_SIZE));
+                new ProductProperties.Images(8, MAX_SIZE), TestData.WISHLIST);
         GithubStorageProperties github = new GithubStorageProperties("http://localhost", "https://raw", "token",
                 "o", "r", "main", "products", Duration.ofSeconds(10), Duration.ofMillis(1));
         service = new ProductImageService(vendorContextService, new ImageValidator(properties), productRepository,

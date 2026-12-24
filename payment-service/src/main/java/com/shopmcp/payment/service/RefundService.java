@@ -127,8 +127,8 @@ public class RefundService {
         if (!payment.status().canRefund()) {
             return Optional.of(RefundNotAllowedException.notSucceeded(payment));
         }
-        if (payment.refundableAmount().compareTo(amount) != 0) {
-            return Optional.of(RefundNotAllowedException.amountMismatch(payment, amount));
+        if (payment.refundableAmount().compareTo(amount) < 0) {
+            return Optional.of(RefundNotAllowedException.amountTooHigh(payment, amount));
         }
         return Optional.empty();
     }

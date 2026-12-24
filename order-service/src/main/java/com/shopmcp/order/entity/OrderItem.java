@@ -1,6 +1,8 @@
 package com.shopmcp.order.entity;
 
+import com.shopmcp.order.util.Money;
 import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.time.Instant;
 
 public class OrderItem {
@@ -14,6 +16,9 @@ public class OrderItem {
     private BigDecimal unitPrice;
     private int quantity;
     private BigDecimal lineTotal;
+    private BigDecimal discount = Money.normalize(BigDecimal.ZERO);
+    private int returnedQuantity;
+    private String openReturnId;
     private FulfilmentStatus fulfilmentStatus;
     private String carrier;
     private String trackingNumber;
@@ -30,8 +35,13 @@ public class OrderItem {
         return fulfilmentStatus == FulfilmentStatus.CANCELLED;
     }
 
+    public boolean isDelivered() {
+        return fulfilmentStatus == FulfilmentStatus.DELIVERED;
+    }
+
     public boolean isShippedOrDelivered() {
-        return fulfilmentStatus == FulfilmentStatus.SHIPPED || fulfilmentStatus == FulfilmentStatus.DELIVERED;
+        return fulfilmentStatus == FulfilmentStatus.SHIPPED || fulfilmentStatus == FulfilmentStatus.DELIVERED
+                || fulfilmentStatus == FulfilmentStatus.RETURNED;
     }
 
     public boolean belongsTo(String candidateVendorId) {
@@ -60,6 +70,42 @@ public class OrderItem {
     public void restorePending(Instant now) {
         fulfilmentStatus = FulfilmentStatus.PENDING;
         updatedAt = now;
+    }
+
+    public int returnableQuantity() {
+        return isDelivered() ? quantity - returnedQuantity : 0;
+    }
+
+    public BigDecimal refundFor(int units) {
+        BigDecimal paid = lineTotal.subtract(discount);
+        return share(paid, returnedQuantity + units).subtract(share(paid, returnedQuantity));
+    }
+
+    public BigDecimal keptAmount() {
+        return share(lineTotal, quantity - returnedQuantity);
+    }
+
+    public void openReturn(String returnId, Instant now) {
+        openReturnId = returnId;
+        updatedAt = now;
+    }
+
+    public void closeReturn(Instant now) {
+        openReturnId = null;
+        updatedAt = now;
+    }
+
+    public void completeReturn(int units, Instant now) {
+        returnedQuantity += units;
+        if (returnedQuantity >= quantity) {
+            fulfilmentStatus = FulfilmentStatus.RETURNED;
+        }
+        closeReturn(now);
+    }
+
+    private BigDecimal share(BigDecimal amount, int units) {
+        return amount.multiply(BigDecimal.valueOf(units))
+                .divide(BigDecimal.valueOf(quantity), Money.SCALE, RoundingMode.HALF_UP);
     }
 
     public String getId() {
@@ -132,6 +178,30 @@ public class OrderItem {
 
     public void setLineTotal(BigDecimal lineTotal) {
         this.lineTotal = lineTotal;
+    }
+
+    public BigDecimal getDiscount() {
+        return discount;
+    }
+
+    public void setDiscount(BigDecimal discount) {
+        this.discount = discount;
+    }
+
+    public int getReturnedQuantity() {
+        return returnedQuantity;
+    }
+
+    public void setReturnedQuantity(int returnedQuantity) {
+        this.returnedQuantity = returnedQuantity;
+    }
+
+    public String getOpenReturnId() {
+        return openReturnId;
+    }
+
+    public void setOpenReturnId(String openReturnId) {
+        this.openReturnId = openReturnId;
     }
 
     public FulfilmentStatus getFulfilmentStatus() {

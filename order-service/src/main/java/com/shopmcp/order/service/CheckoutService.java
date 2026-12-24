@@ -14,6 +14,7 @@ import com.shopmcp.order.client.dto.ReservationRequest;
 import com.shopmcp.order.client.dto.UnavailableStockDto;
 import com.shopmcp.order.config.OrderProperties;
 import com.shopmcp.order.dto.request.CheckoutRequest;
+import com.shopmcp.order.dto.response.CouponPreviewResponse;
 import com.shopmcp.order.dto.response.UnavailableItemResponse;
 import com.shopmcp.order.dto.response.UnpurchasableItemResponse;
 import com.shopmcp.order.entity.Actor;
@@ -37,11 +38,13 @@ import com.shopmcp.order.repository.OrderRepository;
 import com.shopmcp.order.security.CurrentUser;
 import com.shopmcp.order.util.Ids;
 import com.shopmcp.order.util.Money;
+import java.math.BigDecimal;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 import org.slf4j.Logger;
@@ -65,6 +68,8 @@ public class CheckoutService {
     private final UserClient userClient;
     private final ProductClient productClient;
     private final InventoryClient inventoryClient;
+    private final StoreContextService storeContextService;
+    private final CouponService couponService;
     private final PricingCalculator pricing;
     private final OrderNumberGenerator numberGenerator;
     private final OrderRepository orderRepository;
@@ -75,7 +80,9 @@ public class CheckoutService {
     private final Clock clock;
 
     public CheckoutService(IdempotencyService idempotency, CartClient cartClient, UserClient userClient,
-                           ProductClient productClient, InventoryClient inventoryClient, PricingCalculator pricing,
+                           ProductClient productClient, InventoryClient inventoryClient,
+                           StoreContextService storeContextService, CouponService couponService,
+                           PricingCalculator pricing,
                            OrderNumberGenerator numberGenerator, OrderRepository orderRepository,
                            OrderStateMachine stateMachine, OrderNotifier notifier, OrderMapper orderMapper,
                            OrderProperties properties, Clock clock) {
@@ -84,6 +91,8 @@ public class CheckoutService {
         this.userClient = userClient;
         this.productClient = productClient;
         this.inventoryClient = inventoryClient;
+        this.storeContextService = storeContextService;
+        this.couponService = couponService;
         this.pricing = pricing;
         this.numberGenerator = numberGenerator;
         this.orderRepository = orderRepository;
@@ -101,10 +110,36 @@ public class CheckoutService {
                 .map(order -> IdempotentResult.created(orderMapper.toResponse(order), order.getId())));
     }
 
-    private Mono<Order> placeOrder(CurrentUser user, CheckoutRequest request) {
-        return cartClient.getCart(user.userId())
+    public Mono<CouponPreviewResponse> previewCoupon(CurrentUser user, String code) {
+        return requireCart(user.userId())
+                .flatMap(cart -> Mono.zip(productClient.findByIds(productIds(cart)),
+                                storeContextService.findOwnStoreId(user.userId()),
+                                couponService.find(user.userId(), code))
+                        .map(parts -> preview(cart.items(), parts.getT1(), parts.getT2().orElse(null),
+                                parts.getT3().orElseThrow())));
+    }
+
+    private CouponPreviewResponse preview(List<CartLineDto> lines, List<ProductSnapshotDto> products,
+                                          String ownStoreId, AppliedCoupon applied) {
+        Instant now = clock.instant();
+        List<OrderItem> items = toItems(lines, products, ownStoreId, now);
+        OrderTotals totals = pricing.totals(items, applied.requireDiscount(pricing.subtotal(items), now));
+        return new CouponPreviewResponse(applied.coupon().code(), applied.coupon().description(), totals.subtotal(),
+                totals.discount(), totals.shippingFee(), totals.totalAmount(), Money.CURRENCY);
+    }
+
+    private Mono<CartDto> requireCart(String userId) {
+        return cartClient.getCart(userId)
                 .filter(cart -> !cart.isEmpty())
-                .switchIfEmpty(Mono.error(CartEmptyException::new))
+                .switchIfEmpty(Mono.error(CartEmptyException::new));
+    }
+
+    private static List<String> productIds(CartDto cart) {
+        return cart.items().stream().map(CartLineDto::productId).distinct().toList();
+    }
+
+    private Mono<Order> placeOrder(CurrentUser user, CheckoutRequest request) {
+        return requireCart(user.userId())
                 .flatMap(cart -> loadSnapshot(user, request, cart))
                 .flatMap(this::insertWithUniqueNumber)
                 .flatMap(this::reserve)
@@ -113,20 +148,23 @@ public class CheckoutService {
     }
 
     private Mono<Order> loadSnapshot(CurrentUser user, CheckoutRequest request, CartDto cart) {
-        List<String> productIds = cart.items().stream().map(CartLineDto::productId).distinct().toList();
         return Mono.zip(userClient.getAddress(user.userId(), request.addressId()),
-                        productClient.findByIds(productIds))
-                .map(tuple -> buildOrder(user, request, cart.items(), tuple.getT1(), tuple.getT2()));
+                        productClient.findByIds(productIds(cart)),
+                        storeContextService.findOwnStoreId(user.userId()),
+                        couponService.find(user.userId(), request.couponCode()))
+                .map(tuple -> buildOrder(user, request, cart.items(), tuple.getT1(), tuple.getT2(),
+                        tuple.getT3().orElse(null), tuple.getT4()));
     }
 
     private Order buildOrder(CurrentUser user, CheckoutRequest request, List<CartLineDto> lines,
-                             AddressDto address, List<ProductSnapshotDto> products) {
-        Map<String, ProductSnapshotDto> byId = products.stream()
-                .collect(Collectors.toMap(ProductSnapshotDto::id, Function.identity(), (first, second) -> first));
-        requirePurchasable(lines, byId);
+                             AddressDto address, List<ProductSnapshotDto> products, String ownStoreId,
+                             Optional<AppliedCoupon> coupon) {
         Instant now = clock.instant();
-        List<OrderItem> items = lines.stream().map(line -> toItem(line, byId.get(line.productId()), now)).toList();
-        OrderTotals totals = pricing.totals(items);
+        List<OrderItem> items = toItems(lines, products, ownStoreId, now);
+        BigDecimal discount = coupon.map(applied -> applied.requireDiscount(pricing.subtotal(items), now))
+                .orElse(Money.normalize(BigDecimal.ZERO));
+        pricing.spreadDiscount(items, discount);
+        OrderTotals totals = pricing.totals(items, discount);
         Order order = new Order();
         order.setId(Ids.newId());
         order.setUserId(user.userId());
@@ -134,6 +172,8 @@ public class CheckoutService {
         order.setCurrency(Money.CURRENCY);
         order.setItems(items);
         order.setSubtotal(totals.subtotal());
+        order.setCouponCode(coupon.map(applied -> applied.coupon().code()).orElse(null));
+        order.setDiscount(totals.discount());
         order.setShippingFee(totals.shippingFee());
         order.setTotalAmount(totals.totalAmount());
         order.setItemCount(totals.itemCount());
@@ -149,12 +189,23 @@ public class CheckoutService {
         return order;
     }
 
-    private void requirePurchasable(List<CartLineDto> lines, Map<String, ProductSnapshotDto> products) {
+    private List<OrderItem> toItems(List<CartLineDto> lines, List<ProductSnapshotDto> products, String ownStoreId,
+                                    Instant now) {
+        Map<String, ProductSnapshotDto> byId = products.stream()
+                .collect(Collectors.toMap(ProductSnapshotDto::id, Function.identity(), (first, second) -> first));
+        requirePurchasable(lines, byId, ownStoreId);
+        return lines.stream().map(line -> toItem(line, byId.get(line.productId()), now)).toList();
+    }
+
+    private void requirePurchasable(List<CartLineDto> lines, Map<String, ProductSnapshotDto> products,
+                                    String ownStoreId) {
         List<UnpurchasableItemResponse> problems = new ArrayList<>();
         lines.forEach(line -> {
             ProductSnapshotDto product = products.get(line.productId());
             if (product == null) {
                 problems.add(new UnpurchasableItemResponse(line.productId(), UnpurchasableItemResponse.NOT_FOUND));
+            } else if (product.vendorId().equals(ownStoreId)) {
+                problems.add(new UnpurchasableItemResponse(line.productId(), UnpurchasableItemResponse.OWN_PRODUCT));
             } else if (!product.purchasable()) {
                 problems.add(new UnpurchasableItemResponse(line.productId(),
                         UnpurchasableItemResponse.NOT_PURCHASABLE));

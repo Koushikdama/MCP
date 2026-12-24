@@ -141,9 +141,9 @@ class RefundServiceTest {
     }
 
     @Test
-    void partialRefundIsNotAllowed() {
-        assertRejected(PaymentFixtures.succeededPayment(), new BigDecimal("1000.00"),
-                "Refund amount 1000.00 must equal the refundable amount 2647.00 (full refunds only).");
+    void refundAboveTheRefundableAmountIsNotAllowed() {
+        assertRejected(PaymentFixtures.succeededPayment(), new BigDecimal("2647.01"),
+                "Refund amount 2647.01 exceeds the refundable amount 2647.00.");
     }
 
     @Test

@@ -3,6 +3,8 @@ package com.shopmcp.product.service;
 import com.shopmcp.product.client.dto.AvailabilityDto;
 import com.shopmcp.product.client.dto.VendorSummaryDto;
 import com.shopmcp.product.dto.request.ProductSearchCriteria;
+import com.shopmcp.product.dto.request.ProductSearchRequest;
+import com.shopmcp.product.dto.request.SearchScope;
 import com.shopmcp.product.dto.response.AvailabilityResponse;
 import com.shopmcp.product.dto.response.PageResponse;
 import com.shopmcp.product.dto.response.ProductDetailResponse;
@@ -23,6 +25,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Function;
+import java.util.stream.Collectors;
 import org.springframework.stereotype.Service;
 import reactor.core.publisher.Mono;
 
@@ -30,6 +34,14 @@ import reactor.core.publisher.Mono;
 public class ProductQueryService {
 
     private static final String SORT_PARAMETER = "sort";
+    private static final String VENDOR_PARAMETER = "vendorId";
+    private static final String CREATED_FROM_PARAMETER = "createdFrom";
+    private static final String CREATED_TO_PARAMETER = "createdTo";
+    private static final String OWN_STORE_ONLY = "must be your own store when scope is MY_STORE";
+    private static final String CREATED_ORDER = "must be after createdFrom";
+    private static final String CREATED_WITH_PRICE = "cannot be combined with minPrice or maxPrice";
+    private static final String CREATED_SORT_REQUIRED =
+            "must sort by createdAt when createdFrom or createdTo is set";
     private static final String PRICE_SORT_REQUIRED = "must sort by price when minPrice or maxPrice is set";
 
     private final ProductRepository productRepository;
@@ -44,18 +56,25 @@ public class ProductQueryService {
     }
 
     public Mono<PageResponse<ProductSummaryResponse>> search(ProductSearchCriteria criteria, CatalogViewer viewer) {
+        return find(ProductSearchRequest.from(criteria), viewer);
+    }
+
+    public Mono<PageResponse<ProductSummaryResponse>> find(ProductSearchRequest criteria, CatalogViewer viewer) {
         return Mono.defer(() -> {
-            CatalogView view = viewer.viewOf(criteria.vendorId());
+            String vendorId = resolveVendorId(criteria, viewer);
+            CatalogView view = viewer.viewOf(vendorId);
             PageQuery page = PageQuery.of(criteria.page(), criteria.size());
-            boolean priceRange = criteria.minPrice() != null || criteria.maxPrice() != null;
-            SortQuery sort = resolveSort(criteria.sort(), priceRange, view);
+            requireValidDateRange(criteria);
+            SortQuery sort = resolveSort(criteria, view);
             KeywordFilter keyword = KeywordFilter.of(criteria.q());
             if (keyword.matchesNothing()) {
                 return Mono.just(PageResponse.<ProductSummaryResponse>of(List.of(), page, 0));
             }
             return categoryService.searchableCategoryIds(criteria.categoryId())
                     .flatMap(categoryIds -> {
-                        ProductFilter filter = filter(criteria, keyword.token(), categoryIds, view);
+                        ProductFilter filter = filter(criteria, keyword.token(), categoryIds, vendorId, view)
+                                .createdBetween(criteria.createdFrom(), criteria.createdTo())
+                                .excludingVendor(vendorId == null ? viewer.hiddenVendorId() : null);
                         return Mono.zip(productRepository.search(filter, ProductSorts.field(sort), sort.descending(),
                                         page).collectList(), productRepository.count(filter))
                                 .flatMap(result -> summaries(result.getT1(), view)
@@ -76,6 +95,12 @@ public class ProductQueryService {
                                 availability(product.id(), parts.getT3()), viewer.viewOf(product.vendorId()))));
     }
 
+    public Mono<Map<String, ProductSummaryResponse>> publicSummaries(List<Product> products) {
+        return summaries(products, CatalogView.PUBLIC)
+                .map(content -> content.stream()
+                        .collect(Collectors.toUnmodifiableMap(ProductSummaryResponse::id, Function.identity())));
+    }
+
     private Mono<List<ProductSummaryResponse>> summaries(List<Product> products, CatalogView view) {
         if (products.isEmpty()) {
             return Mono.just(List.of());
@@ -89,14 +114,13 @@ public class ProductQueryService {
                         .toList());
     }
 
-    private static ProductFilter filter(ProductSearchCriteria criteria, String token, List<String> categoryIds,
-                                        CatalogView view) {
+    private static ProductFilter filter(ProductSearchRequest criteria, String token, List<String> categoryIds,
+                                        String vendorId, CatalogView view) {
         Long minPrice = minorUnits(criteria.minPrice());
         Long maxPrice = minorUnits(criteria.maxPrice());
         return view.isFull()
-                ? ProductFilter.managed(token, categoryIds, criteria.vendorId(), criteria.status(), minPrice,
-                        maxPrice)
-                : ProductFilter.visible(token, categoryIds, criteria.vendorId(), minPrice, maxPrice);
+                ? ProductFilter.managed(token, categoryIds, vendorId, criteria.status(), minPrice, maxPrice)
+                : ProductFilter.visible(token, categoryIds, vendorId, minPrice, maxPrice);
     }
 
     private static ProductSummaryResponse summary(Product product, Map<String, Category> categories,
@@ -127,10 +151,35 @@ public class ProductQueryService {
                 .orElseGet(AvailabilityResponse::unknown);
     }
 
-    private static SortQuery resolveSort(String sort, boolean priceRange, CatalogView view) {
+    private static String resolveVendorId(ProductSearchRequest criteria, CatalogViewer viewer) {
+        if (criteria.scope() == SearchScope.CATALOG) {
+            return criteria.vendorId();
+        }
+        if (criteria.vendorId() != null && !criteria.vendorId().equals(viewer.ownVendorId())) {
+            throw new ValidationException(VENDOR_PARAMETER, OWN_STORE_ONLY, criteria.vendorId());
+        }
+        return viewer.ownVendorId();
+    }
+
+    private static void requireValidDateRange(ProductSearchRequest criteria) {
+        if (criteria.hasDateRange() && criteria.hasPriceRange()) {
+            throw new ValidationException(CREATED_FROM_PARAMETER, CREATED_WITH_PRICE, criteria.createdFrom());
+        }
+        if (criteria.createdFrom() != null && criteria.createdTo() != null
+                && !criteria.createdFrom().isBefore(criteria.createdTo())) {
+            throw new ValidationException(CREATED_TO_PARAMETER, CREATED_ORDER, criteria.createdTo());
+        }
+    }
+
+    private static SortQuery resolveSort(ProductSearchRequest criteria, CatalogView view) {
+        String sort = criteria.sort();
         Set<String> allowedFields = view.isFull() ? ProductSorts.MANAGED_FIELDS : ProductSorts.PUBLIC_FIELDS;
-        if (!priceRange) {
-            return SortQuery.parse(sort, allowedFields, ProductSorts.NEWEST_FIRST);
+        if (!criteria.hasPriceRange()) {
+            SortQuery resolved = SortQuery.parse(sort, allowedFields, ProductSorts.NEWEST_FIRST);
+            if (criteria.hasDateRange() && !ProductSortField.CREATED_AT.apiName().equals(resolved.field())) {
+                throw new ValidationException(SORT_PARAMETER, CREATED_SORT_REQUIRED, sort);
+            }
+            return resolved;
         }
         SortQuery resolved = SortQuery.parse(sort, allowedFields, ProductSorts.CHEAPEST_FIRST);
         if (!ProductSortField.PRICE.apiName().equals(resolved.field())) {

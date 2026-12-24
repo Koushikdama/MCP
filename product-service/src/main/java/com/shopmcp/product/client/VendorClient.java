@@ -1,6 +1,7 @@
 package com.shopmcp.product.client;
 
 import com.shopmcp.product.client.dto.VendorBatchRequestDto;
+import com.shopmcp.product.client.dto.VendorRatingDto;
 import com.shopmcp.product.client.dto.VendorSummaryDto;
 import com.shopmcp.product.config.ServiceUrls;
 import com.shopmcp.product.exception.DownstreamUnavailableException;
@@ -17,6 +18,7 @@ public class VendorClient {
     public static final String SERVICE = "vendor-service";
     private static final String BY_USER_PATH = "/internal/vendors/by-user/{userId}";
     private static final String BATCH_PATH = "/internal/vendors/batch";
+    private static final String RATING_PATH = "/internal/vendors/{vendorId}/rating";
 
     private final WebClient webClient;
     private final DownstreamGuard guard;
@@ -49,5 +51,15 @@ public class VendorClient {
                 .onErrorMap(DownstreamErrors::isUnexpectedResponse,
                         error -> new DownstreamUnavailableException(SERVICE, error));
         return guard.readMany(SERVICE, call);
+    }
+
+    public Mono<Void> updateRating(String vendorId, VendorRatingDto rating) {
+        Mono<Void> call = webClient.put()
+                .uri(RATING_PATH, vendorId)
+                .bodyValue(rating)
+                .retrieve()
+                .toBodilessEntity()
+                .then();
+        return guard.idempotentWrite(SERVICE, call, DownstreamGuard.DEFAULT_TIMEOUT);
     }
 }

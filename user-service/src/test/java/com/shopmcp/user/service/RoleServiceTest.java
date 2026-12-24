@@ -199,7 +199,7 @@ class RoleServiceTest {
     void catalogListsElevenPermissions() {
         StepVerifier.create(service.catalog().collectList())
                 .assertNext(permissions -> {
-                    assertThat(permissions).hasSize(11);
+                    assertThat(permissions).hasSize(16);
                     assertThat(permissions.getFirst().permission()).isEqualTo("users:read");
                     assertThat(permissions.getFirst().resource()).isEqualTo("users");
                     assertThat(permissions.getFirst().action()).isEqualTo("read");

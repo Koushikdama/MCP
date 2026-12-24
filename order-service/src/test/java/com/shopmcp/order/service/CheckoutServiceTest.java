@@ -27,15 +27,20 @@ import com.shopmcp.order.dto.response.OrderResponse;
 import com.shopmcp.order.dto.response.UnavailableItemResponse;
 import com.shopmcp.order.dto.response.UnpurchasableItemResponse;
 import com.shopmcp.order.entity.CancellationReason;
+import com.shopmcp.order.entity.Coupon;
+import com.shopmcp.order.entity.CouponType;
 import com.shopmcp.order.entity.FulfilmentStatus;
 import com.shopmcp.order.entity.Order;
 import com.shopmcp.order.entity.OrderStatus;
 import com.shopmcp.order.exception.CartEmptyException;
+import com.shopmcp.order.exception.CouponNotApplicableException;
 import com.shopmcp.order.exception.DownstreamUnavailableException;
 import com.shopmcp.order.exception.InsufficientStockException;
 import com.shopmcp.order.exception.ProductNotPurchasableException;
 import com.shopmcp.order.exception.StockUnavailableException;
+import com.shopmcp.order.mapper.CouponMapper;
 import com.shopmcp.order.mapper.OrderMapper;
+import com.shopmcp.order.repository.CouponRepository;
 import com.shopmcp.order.support.IdempotencyStubs;
 import com.shopmcp.order.support.OrderStore;
 import com.shopmcp.order.support.TestData;
@@ -43,6 +48,7 @@ import java.math.BigDecimal;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.Optional;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import reactor.core.publisher.Mono;
@@ -50,13 +56,15 @@ import reactor.test.StepVerifier;
 
 class CheckoutServiceTest {
 
-    private static final CheckoutRequest REQUEST = new CheckoutRequest(TestData.ADDRESS_ID, "Please call");
+    private static final CheckoutRequest REQUEST = new CheckoutRequest(TestData.ADDRESS_ID, "Please call", null);
     private static final Instant RESERVATION_EXPIRES = TestData.NOW.plus(Duration.ofMinutes(15)).plusMillis(277);
 
     private final CartClient cartClient = mock(CartClient.class);
     private final UserClient userClient = mock(UserClient.class);
     private final ProductClient productClient = mock(ProductClient.class);
     private final InventoryClient inventoryClient = mock(InventoryClient.class);
+    private final StoreContextService storeContextService = mock(StoreContextService.class);
+    private final CouponRepository couponRepository = mock(CouponRepository.class);
     private final NotificationClient notificationClient = mock(NotificationClient.class);
     private final OrderStore store = new OrderStore();
     private final IdempotencyStubs idempotency = new IdempotencyStubs();
@@ -65,9 +73,11 @@ class CheckoutServiceTest {
     @BeforeEach
     void setUp() {
         when(notificationClient.send(any())).thenReturn(Mono.empty());
+        when(storeContextService.findOwnStoreId(TestData.USER_ID)).thenReturn(Mono.just(Optional.empty()));
         when(cartClient.clearCart(anyString())).thenReturn(Mono.empty());
         when(userClient.getAddress(TestData.USER_ID, TestData.ADDRESS_ID)).thenReturn(Mono.just(address()));
         service = new CheckoutService(idempotency.service(), cartClient, userClient, productClient, inventoryClient,
+                storeContextService, new CouponService(couponRepository, new CouponMapper(), TestData.CLOCK),
                 new PricingCalculator(TestData.orderProperties()), new OrderNumberGenerator(TestData.CLOCK),
                 store.repository(), new OrderStateMachine(), new OrderNotifier(notificationClient),
                 new OrderMapper(), TestData.orderProperties(), TestData.CLOCK);
@@ -129,6 +139,56 @@ class CheckoutServiceTest {
     }
 
     @Test
+    void couponLowersTheTotalAndIsSpreadOverTheItems() {
+        givenCart(new CartLineDto(TestData.PRODUCT_A, 1, null), new CartLineDto(TestData.PRODUCT_B, 2, null));
+        givenProducts(product(TestData.PRODUCT_A, TestData.VENDOR_A, "1299.00", true),
+                product(TestData.PRODUCT_B, TestData.VENDOR_B, "674.00", true));
+        givenCoupon(0);
+        when(inventoryClient.reserve(any())).thenReturn(Mono.just(new ReservationDto(TestData.RESERVATION_ID,
+                null, "RESERVED", RESERVATION_EXPIRES, List.of())));
+
+        StepVerifier.create(service.previewCoupon(TestData.user(TestData.USER_ID), "save10"))
+                .assertNext(preview -> {
+                    assertThat(preview.discount()).isEqualByComparingTo("264.70");
+                    assertThat(preview.totalAmount()).isEqualByComparingTo("2382.30");
+                })
+                .verifyComplete();
+        StepVerifier.create(service.checkout(TestData.user(TestData.USER_ID), TestData.IDEMPOTENCY_KEY,
+                        new CheckoutRequest(TestData.ADDRESS_ID, null, "save10")))
+                .assertNext(result -> {
+                    OrderResponse body = (OrderResponse) result.body();
+                    assertThat(body.couponCode()).isEqualTo("SAVE10");
+                    assertThat(body.subtotal()).isEqualByComparingTo("2647.00");
+                    assertThat(body.discount()).isEqualByComparingTo("264.70");
+                    assertThat(body.totalAmount()).isEqualByComparingTo("2382.30");
+                    assertThat(body.items()).extracting(item -> item.discount().toPlainString())
+                            .containsExactly("129.90", "134.80");
+                })
+                .verifyComplete();
+    }
+
+    @Test
+    void usedCouponStopsTheCheckout() {
+        givenCart(new CartLineDto(TestData.PRODUCT_A, 1, null));
+        givenProducts(product(TestData.PRODUCT_A, TestData.VENDOR_A, "1299.00", true));
+        givenCoupon(1);
+
+        StepVerifier.create(service.checkout(TestData.user(TestData.USER_ID), TestData.IDEMPOTENCY_KEY,
+                        new CheckoutRequest(TestData.ADDRESS_ID, null, "SAVE10")))
+                .expectErrorSatisfies(error -> assertThat(((CouponNotApplicableException) error).getProperties())
+                        .containsEntry("reason", "ALREADY_USED"))
+                .verify();
+        assertThat(store.size()).isZero();
+    }
+
+    private void givenCoupon(long usedByCustomer) {
+        when(couponRepository.findByCode("SAVE10")).thenReturn(Mono.just(new Coupon("SAVE10", "10 percent off",
+                CouponType.PERCENT, new BigDecimal("10.00"), null, null, null, TestData.NOW.plusSeconds(60), null, 1,
+                true, usedByCustomer, TestData.ADMIN_ID, TestData.NOW, TestData.NOW)));
+        when(couponRepository.countUses("SAVE10", TestData.USER_ID)).thenReturn(Mono.just(usedByCustomer));
+    }
+
+    @Test
     void emptyCartIsRejectedAndTheClaimIsAbandoned() {
         when(cartClient.getCart(TestData.USER_ID)).thenReturn(Mono.just(new CartDto(TestData.USER_ID, List.of())));
 
@@ -167,6 +227,24 @@ class CheckoutServiceTest {
                 .containsOnly(FulfilmentStatus.CANCELLED);
         assertThat(idempotency.records()).isEmpty();
         verify(cartClient, never()).clearCart(anyString());
+    }
+
+    @Test
+    void vendorCannotOrderProductsOfTheirOwnStore() {
+        when(storeContextService.findOwnStoreId(TestData.USER_ID))
+                .thenReturn(Mono.just(Optional.of(TestData.VENDOR_A)));
+        givenCart(new CartLineDto(TestData.PRODUCT_A, 1, null), new CartLineDto(TestData.PRODUCT_B, 2, null));
+        givenProducts(product(TestData.PRODUCT_A, TestData.VENDOR_A, "1299.00", true),
+                product(TestData.PRODUCT_B, TestData.VENDOR_B, "674.00", true));
+
+        StepVerifier.create(service.checkout(TestData.user(TestData.USER_ID), TestData.IDEMPOTENCY_KEY, REQUEST))
+                .expectErrorSatisfies(error -> assertThat(((ProductNotPurchasableException) error).getProperties()
+                        .get("unpurchasableItems")).isEqualTo(List.of(
+                                new UnpurchasableItemResponse(TestData.PRODUCT_A, "OWN_PRODUCT"))))
+                .verify();
+
+        assertThat(store.size()).isZero();
+        verify(inventoryClient, never()).reserve(any());
     }
 
     @Test

@@ -20,7 +20,22 @@ All errors use RFC 9457 Problem Details with a stable `code` ([error registry](.
 | 7 | GET | `/api/fulfilments/{fulfilmentId}` | 🛂 `fulfilments-read` (scoped) | One order line; another shop's line → 404 without `orders:read` |
 | 8 | POST | `/api/fulfilments/{fulfilmentId}/ship` | 🛂 `fulfilments-ship` (own) | Ship one line of my own shop |
 | 9 | POST | `/api/orders/{orderId}/deliver` | 🛂 `orders-deliver` | Mark a shipped order delivered |
-| — | — | `/internal/**` | — | **None.** Order-service exposes no internal endpoints; `/internal/**` is excluded from OpenAPI (`springdoc.paths-to-exclude`) |
+| 10 | GET | `/api/dashboard/store` | 🛂 `dashboard-store` (own) | Vendor dashboard: products, stock, sales of the caller's own store |
+| 11 | GET | `/api/dashboard/platform` | 🛂 `dashboard-platform` | Admin dashboard: users, vendors, products, stock, orders, sales |
+| 12 | POST | `/api/dashboard/search` | 🛂 `dashboard-search` | Admin search over orders, users or vendors with filters and paging |
+| 13 | GET, POST, PUT | `/api/coupons[/{code}]` | 🛂 `coupons-manage` | Create, list, read and change coupons |
+| 14 | POST | `/api/coupons/preview` | 🛂 `coupons-preview` | What a coupon would take off the caller's cart |
+| 15 | POST | `/api/returns` | 🛂 `returns-request` (own) | Ask to return a delivered item |
+| 16 | GET | `/api/returns[/{returnId}]` | 🛂 `returns-read` (scoped) | My returns, my store's returns, or all with `orders:read` |
+| 17 | POST | `/api/returns/{returnId}/cancel` | 🛂 `returns-request` (own) | Withdraw a return that is not decided yet |
+| 18 | POST | `/api/returns/{returnId}/accept`, `/reject` | 🛂 `returns-decide` (scoped) | Store owner or staff decides |
+| 19 | GET, POST | `/api/support/queries[/{queryId}]`, `/{queryId}/messages` | 🛂 `support-queries` (scoped) | Send, read and answer queries and feedback |
+| 20 | POST | `/api/support/queries/{queryId}/close` | 🛂 `support-close` | Close a query |
+| 21 | GET | `/api/payouts/balance` | 🛂 `payouts-balance` (own) | What my store is owed |
+| 22 | GET | `/api/payouts/balances` | 🛂 `payouts-balances` | What every store is owed |
+| 23 | GET | `/api/payouts[/{payoutId}]`, `/api/payouts/earnings` | 🛂 `payouts-read` (scoped) | Payouts and earnings per sold line |
+| 24 | POST | `/api/payouts` | 🛂 `payouts-record` | Record that a store was paid |
+| — | GET | `/internal/orders/deliveries` | not routed | Has this user received this product? Called by product-service. Hidden from OpenAPI |
 
 ### 0.2 Common request headers
 
@@ -118,7 +133,8 @@ Checkout and pay both run through `IdempotencyService`:
 ```json
 {
   "addressId": "6b7c8d9e-0f1a-4b2c-9d3e-4f5a6b7c8d9e",
-  "note": "Please call before delivery"
+  "note": "Please call before delivery",
+  "couponCode": "SAVE10"
 }
 ```
 
@@ -126,6 +142,7 @@ Checkout and pay both run through `IdempotencyService`:
 |---|---|---|---|
 | `addressId` | string | yes | UUID of one of the caller's saved addresses |
 | `note` | string | no | ≤ 500 characters |
+| `couponCode` | string | no | A coupon that fits the cart (§13); otherwise `409 COUPON_NOT_APPLICABLE` and no order |
 
 **Processing flow**
 
@@ -136,7 +153,7 @@ Checkout and pay both run through `IdempotencyService`:
    - `GET /internal/users/{userId}/addresses/{addressId}` → 404 → `404 ADDRESS_NOT_FOUND`.
    - `POST /internal/products/batch` with the cart's product ids (≤ 50, cart limit).
 5. Any product **missing** from the batch response or with `purchasable = false` → `409 PRODUCT_NOT_PURCHASABLE` listing every offending product.
-6. Build the snapshot with **current** prices: per item `unitPrice = product.price`, `lineTotal = unitPrice × quantity`; `subtotal = Σ lineTotal`; `shippingFee = subtotal >= 499 ? 0.00 : 49.00`; `totalAmount = subtotal + shippingFee`; `itemCount = Σ quantity`. Generate `id` (UUID) and `orderNumber`.
+6. Build the snapshot with **current** prices: per item `unitPrice = product.price`, `lineTotal = unitPrice × quantity`; `subtotal = Σ lineTotal`; `shippingFee = subtotal >= 499 ? 0.00 : 49.00`; `totalAmount = subtotal - discount + shippingFee`; `itemCount = Σ quantity`. Generate `id` (UUID) and `orderNumber`.
 7. **Transaction:** insert `orders` (`PENDING_PAYMENT`, `expires_at = now + 15 min`) + `order_items` (`PENDING`) + history (`null → PENDING_PAYMENT`, `changed_by = userId`, `USER`). Order-number collision → regenerate, max 3 attempts.
 8. `POST /internal/inventory/reservations {orderId, items, ttlMinutes: 15}`:
    - **201/200** → continue.
@@ -219,7 +236,7 @@ X-Correlation-Id: c0a8012e-7f3a-4c1e-9a7a-2b1d5f0c9e11
 | 400 | `VALIDATION_FAILED` | Key not a UUID, `addressId` missing / not a UUID, `note` > 500 |
 | 404 | `ADDRESS_NOT_FOUND` | Address doesn't exist or isn't the caller's |
 | 409 | `CART_EMPTY` | Cart has no items |
-| 409 | `PRODUCT_NOT_PURCHASABLE` | A cart product is gone, inactive, or its vendor is suspended (`unpurchasableItems[]`) |
+| 409 | `PRODUCT_NOT_PURCHASABLE` | A cart product is gone, inactive, its vendor is suspended, or it belongs to the caller's own store (`unpurchasableItems[]`, reason `OWN_PRODUCT`) |
 | 409 | `INSUFFICIENT_STOCK` | Inventory can't hold every item (`orderId`, `unavailableItems[]`); the order is `CANCELLED (OUT_OF_STOCK)` |
 | 409 | `IDEMPOTENCY_REQUEST_IN_PROGRESS` | Same key is still being processed (`Retry-After: 1`) |
 | 422 | `IDEMPOTENCY_KEY_REUSED` | Same key used with a different body |
@@ -937,9 +954,106 @@ curl -i -X POST http://localhost:8080/api/orders/7c9e6679-7425-40de-944b-e07fc1f
 
 ---
 
+## Dashboard endpoints
+
+### 10. Store dashboard
+
+`GET /api/dashboard/store?from=&to=` needs `store:manage` and an `APPROVED` store. `from` and `to` are ISO-8601 instants; the default is the last 30 days.
+
+The response holds `store`, `period`, `products` (total, active, inactive), `stock` (products, lowStock, outOfStock), `sales` (currency, orderLines, unitsSold, revenue, `byStatus[]`), `waitingToShip` and `unavailableSections[]`. The period applies to sales only. Cancelled lines appear in `byStatus` but not in the sales totals. If product-service or inventory-service is down, its section is `null` and is named in `unavailableSections`.
+
+| Status | Code | When |
+|---|---|---|
+| 400 | `VALIDATION_FAILED` | `from` or `to` is malformed, or `to` is not after `from` |
+| 403 | `VENDOR_NOT_ACTIVE` | The caller's store is not `APPROVED` (at most 60 s after a suspension) |
+
+### 11. Platform dashboard
+
+`GET /api/dashboard/platform?from=&to=` needs at least one of `users:read`, `vendors:read`, `products:read`, `inventory:read`, `orders:read`. Each section (`users`, `vendors`, `products`, `stock`, `orders` by status, `sales`) is filled only when the caller holds its read permission. `createdInPeriod`, `appliedInPeriod` and `sales` follow the period. Unavailable services are reported in `unavailableSections` as above.
+
+### 12. Dashboard search
+
+`POST /api/dashboard/search` searches one type per call and returns the usual page object.
+
+| Field | ORDERS (`orders:read`) | USERS (`users:read`) | VENDORS (`vendors:read`) |
+|---|---|---|---|
+| `type` | required | required | required |
+| `q` | not allowed | name or email | store name |
+| `status` | order status | `ACTIVE`, `DISABLED` | `PENDING`, `APPROVED`, `REJECTED`, `SUSPENDED` |
+| `role` | not allowed | role name | not allowed |
+| `userId`, `vendorId` | allowed | not allowed | not allowed |
+| `from`, `to` | order date | sign-up date | application date |
+| `page`, `size`, `sort` | allowed, `size` 1–100 | allowed; with a date range only `createdAt` | allowed; with a date range only `createdAt` |
+
+A filter that does not fit the type gives `400 VALIDATION_FAILED`. A missing read permission gives `403 FORBIDDEN`.
+
+```bash
+curl -s -X POST http://localhost:8080/api/dashboard/search \
+  -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"type":"VENDORS","status":"PENDING","page":0,"size":20}'
+```
+
+## Coupon endpoints
+
+### 13. Manage coupons
+
+`POST /api/coupons`, `GET /api/coupons?active=&page=&size=`, `GET /api/coupons/{code}`, `PUT /api/coupons/{code}`. All need `coupons:manage`.
+
+```json
+{ "code": "SAVE10", "description": "10% off", "type": "PERCENT", "value": 10, "maxDiscount": 200,
+  "minSubtotal": 1000, "startsAt": "2026-12-24T00:00:00Z", "expiresAt": "2026-12-31T18:30:00Z",
+  "usageLimit": 500, "perUserLimit": 1, "active": true }
+```
+
+| Field | Required | Rules |
+|---|---|---|
+| `code` | on create | 3–30 letters, digits, `-` or `_`. Cannot change; ignored by `PUT` |
+| `type`, `value` | yes | `PERCENT` (≤ 100) or `FIXED` (an amount) |
+| `expiresAt` | yes | after `startsAt` |
+| `maxDiscount`, `minSubtotal`, `usageLimit` | no | no limit when left out |
+| `perUserLimit` | no | default 1 |
+| `active` | no | default `true` |
+
+`PUT` replaces every field, so send the ones you want to keep. The response adds `usedCount`. Errors: `409 COUPON_ALREADY_EXISTS`, `404 COUPON_NOT_FOUND`.
+
+### 14. Preview a coupon
+
+`POST /api/coupons/preview {"code": "SAVE10"}` → `{code, description, subtotal, discount, shippingFee, totalAmount, currency}` for the caller's current cart. Nothing is reserved. A coupon that does not fit → `409 COUPON_NOT_APPLICABLE` with `reason`.
+
+## Return endpoints
+
+### 15–18. Returns
+
+| Step | Call | Notes |
+|---|---|---|
+| Ask | `POST /api/returns {"orderId","itemId","quantity","reason","comment"}` → `201` | `reason`: `DAMAGED`, `WRONG_ITEM`, `NOT_AS_DESCRIBED`, `NO_LONGER_NEEDED`, `OTHER` |
+| List | `GET /api/returns?scope=MINE\|MY_STORE\|ALL&vendorId=&status=` | default `MINE`; `ALL` and `vendorId` need `orders:read`. A store never sees the buyer's id |
+| Withdraw | `POST /api/returns/{returnId}/cancel` | only while `REQUESTED` |
+| Accept | `POST /api/returns/{returnId}/accept {"restock": true, "note": "…"}` | refunds, puts the units back in stock (`restock: false` for damaged goods), then `COMPLETED` |
+| Reject | `POST /api/returns/{returnId}/reject {"note": "…"}` | `note` 5–500 characters |
+
+Errors: `409 RETURN_NOT_ALLOWED`, `409 INVALID_RETURN_STATE`, `409 CANNOT_DECIDE_OWN_RETURN`, `404 RETURN_NOT_FOUND`.
+
+## Support endpoints
+
+### 19–20. Queries and feedback
+
+`POST /api/support/queries {"type": "QUERY"|"FEEDBACK", "subject", "message", "orderId"}` (`orderId` is optional and must be the caller's own order). `GET /api/support/queries?status=&type=&userId=` lists the caller's own, or everyone's with `support:manage`. `POST /{queryId}/messages {"message"}` adds a reply: a staff reply sets `ANSWERED`, a customer reply sets `OPEN` again. `POST /{queryId}/close` ends it. Errors: `404 SUPPORT_QUERY_NOT_FOUND`, `409 SUPPORT_QUERY_CLOSED`, `409 SUPPORT_QUERY_FULL`.
+
+## Payout endpoints
+
+### 21–24. Balances, earnings and payouts
+
+```json
+{ "vendorId": "uuid", "storeName": "Lock Test Store", "currency": "INR", "commissionPercent": 10.0,
+  "owedNow": 0.0, "pending": 1080.0, "paidOut": 0.0, "commissionTotal": 120.0 }
+```
+
+`owedNow` can be paid now; `pending` is still inside the return period or held by an open return. `GET /api/payouts/earnings?vendorId=&status=` lists one entry per sold line (`UNPAID`, `ON_HOLD`, `PAID`, `REVERSED`). `POST /api/payouts {"vendorId", "reference", "note"}` marks everything owed now (up to 200 lines) as paid and returns the payout. It records a payment made elsewhere; no money is moved. Errors: `409 NOTHING_TO_PAY`, `409 CANNOT_PAY_OWN_STORE`, `404 PAYOUT_NOT_FOUND`.
+
 ## Internal endpoints (Internal — not routed by gateway)
 
-**None.** Order-service is the orchestrator: it calls cart, user, product, inventory, payment, vendor and notification services, but no service calls it ([inter-service contract §5](../01-cross-cutting/03-inter-service-communication.md#5-internal-api-contract-master-list)). There is no internal-token check; a future `/internal/**` route would be protected only by the network (`server.address: 127.0.0.1`, or a private network where only the gateway is exposed) and the gateway's `404` for `/internal/**`.
+`GET /internal/orders/deliveries?userId=&productId=` → `200 {"delivered": true, "deliveredAt": "2026-10-14T11:02:40Z"}`. Called by product-service before it accepts a review ([inter-service contract §5](../01-cross-cutting/03-inter-service-communication.md#5-internal-api-contract-master-list)). There is no internal-token check; `/internal/**` is protected by the network (`server.address: 127.0.0.1`) and by the gateway's `404`.
 
 The internal calls order-service **makes** are listed in [README §4 Dependencies](README.md#4-dependencies). Example of one, useful when testing with WireMock or by hand:
 

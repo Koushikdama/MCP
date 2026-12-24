@@ -9,6 +9,7 @@ public record ProductDetailResponse(String id, String sku, String name, String s
                                     Integer discountPercent, CategoryRefResponse category,
                                     List<CategoryRefResponse> breadcrumb, VendorRefResponse vendor,
                                     List<ProductImageResponse> images, List<ProductAttributeResponse> attributes,
-                                    AvailabilityResponse availability, Instant createdAt, Instant updatedAt,
+                                    AvailabilityResponse availability, BigDecimal ratingAverage,
+                                    long ratingCount, Instant createdAt, Instant updatedAt,
                                     String vendorId, String status, Boolean vendorActive) {
 }

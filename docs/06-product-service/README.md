@@ -13,6 +13,8 @@ product-service owns the **catalog**: the two-level category tree, the products 
 - Product attributes: free-form name/value pairs such as `Color = Black`, up to 20 per product.
 - Product images: metadata in `product_images` and the binary file in the GitHub images repo, reached through the `ImageStorageClient` abstraction.
 - Public visibility rule: a product is visible and purchasable only when `status = ACTIVE` **and** `vendor_active = true`.
+- Reviews (`reviews`): one per customer and product, only after delivery, with moderation. `ratingSum` and `ratingCount` are kept on the product.
+- Wishlists (`wishlist_items`) and the back-in-stock notifications sent to the customers who saved a product.
 - Internal product snapshots (`POST /internal/products/batch`) used to price carts and orders.
 
 **Not responsible for**
@@ -34,7 +36,7 @@ product-service owns the **catalog**: the two-level category tree, the products 
 | Base package | `com.shopmcp.product` |
 | Application name | `product-service` (`spring.application.name`) |
 | Bind address | `127.0.0.1` (`server.address`): reachable only from the same machine (gateway and other services); `SERVER_ADDRESS=0.0.0.0` inside a private container network where only the gateway is exposed |
-| Gateway prefixes | `/api/products/**`, `/api/categories/**` |
+| Gateway prefixes | `/api/products/**`, `/api/categories/**`, `/api/reviews/**`, `/api/wishlist/**` |
 | Internal prefix (not routed, hidden from `/v3/api-docs` by `springdoc.paths-to-exclude: /internal/**`) | `/internal/products/**` |
 | External system | GitHub Contents API (`https://api.github.com`) |
 | Circuit breakers | `vendor`, `inventory`, `github` |
@@ -49,6 +51,9 @@ product-service owns the **catalog**: the two-level category tree, the products 
 | vendor-service | `POST /internal/vendors/batch` | Product search and detail, public and widened view (store names) | 2 s, 2 retries | **Degraded**: `vendor.storeName` is omitted |
 | inventory-service | `POST /internal/inventory` | `POST /api/products` | 2 s, 2 retries (idempotent by `productId`; `409 INVENTORY_ALREADY_EXISTS` counts as success) | Compensate (delete the product) → `503` / `504` |
 | inventory-service | `POST /internal/inventory/availability` | Product search (one call per page) and detail, public and widened view | 2 s, 2 retries | **Degraded**: `inStock: null`, `availableQuantity: null` |
+| order-service | `GET /internal/orders/deliveries?userId=&productId=` | A customer creates a review | 5 s, 2 retries | `503` / `504`, no review is stored |
+| vendor-service | `PUT /internal/vendors/{vendorId}/rating` | After every review change, in the background | Background | `WARN`; the next review change sends the right value |
+| notification-service | `POST /internal/notifications` | `REVIEW_RECEIVED` to the vendor, `BACK_IN_STOCK` to customers | 5 s, no retry | `WARN`; a failed back-in-stock notification can be sent again the next time |
 | GitHub | `PUT` / `DELETE https://api.github.com/repos/{owner}/{repo}/contents/{path}` | Image upload and delete | 10 s, 1 retry only on `409` / `422` | `502 IMAGE_STORAGE_FAILED` |
 
 ### 4.2 Services that call this service
@@ -58,6 +63,7 @@ product-service owns the **catalog**: the two-level category tree, the products 
 | cart-service | `POST /internal/products/batch` | Live name, price, image and `purchasable` for cart lines |
 | order-service | `POST /internal/products/batch` | Price and vendor snapshot at checkout |
 | vendor-service | `PATCH /internal/products/by-vendor/{vendorId}/visibility` | Hide products on suspend (`vendorActive:false`), show them on reactivate (`true`) |
+| inventory-service | `POST /internal/products/{productId}/back-in-stock` | Available stock went from 0 to more than 0 |
 | mcp-server | `/api/products/**`, `/api/categories/**` via the gateway with the user's JWT | Chat tools such as `search_products`, `get_product`, `create_product` |
 
 > **No cycle inside one request:** product → vendor happens on vendor product writes and public reads. vendor → product happens only on suspend and reactivate. Neither handler calls back into the other service.
@@ -91,12 +97,22 @@ shopmcp:
   services:
     vendor-service: http://localhost:8082
     inventory-service: http://localhost:8084
+    order-service: http://localhost:8086
+    notification-service: http://localhost:8088
+  downstream:
+    inventory-create-timeout: 5s
+    default-timeout: 5s
   product:
     vendor-cache-ttl: 60s
     default-low-stock-threshold: 5
     images:
       max-per-product: 8
       max-size-bytes: 2097152            # 2 MB
+    wishlist:
+      max-items: 200
+      renotify-after: 24h
+      notify-page-size: 100
+      notify-concurrency: 4
   github:                                # GithubStorageProperties
     api-base-url: https://api.github.com
     raw-base-url: https://raw.githubusercontent.com
@@ -244,7 +260,7 @@ product-service/src/main/java/com/shopmcp/product/
 4. **A category can be deleted only if it is empty**: no children and no products in any status → otherwise `409 CATEGORY_NOT_EMPTY`.
 5. **Deactivating a category** hides it from the public tree and blocks new products in it. Existing products stay visible (visibility is decided only by rule 6).
 6. **Public visibility** = `status = ACTIVE AND vendor_active = true`. Anything else is `404 PRODUCT_NOT_FOUND` on public detail and is excluded from search. Callers whose forwarded permissions include `products:read` get the widened view (rule 21) and see every product. A `store:manage` caller gets the same widened view for their own store only (rule 11). Internal snapshots return every known product with `purchasable` set to that same expression.
-7. **Products are never hard-deleted** by any API. Owners (own products) and moderators (any product) set `status = INACTIVE` through the same `PATCH /api/products/{productId}/status`. The only hard delete is the compensation in rule 13.
+7. **Products are never hard-deleted** by any API. Owners (own products) and moderators (any product) set `status = INACTIVE` through the same `PATCH /api/products/{productId}/status`. A moderator's `INACTIVE` also sets `deactivatedByAdmin`; the owner then cannot set `ACTIVE` (`409 PRODUCT_DEACTIVATED_BY_ADMIN`) until a moderator does, which clears it. The only hard delete is the compensation in rule 13.
 8. **SKU is unique per vendor** (`uk_products_vendor_sku`) → `409 SKU_ALREADY_EXISTS`. SKUs are trimmed, upper-cased and **immutable** after creation.
 9. **Money:** `price > 0`, `mrp ≥ price` (DB `CHECK` and Bean Validation), `DECIMAL(12,2)`, `currency = 'INR'` (server-set). If `mrp` is omitted it defaults to `price`.
 10. **Attributes:** at most 20 per product, names unique per product (case-insensitive through the `ai_ci` collation). `PUT` replaces the whole list.
@@ -267,10 +283,20 @@ product-service/src/main/java/com/shopmcp/product/
     | `POST /api/products` | `product-create` | `store:manage` |
     | `PUT /api/products/{productId}` | `product-update` | `store:manage` |
     | `PATCH /api/products/{productId}/status` | `product-status` | `products:moderate` or `store:manage` |
+    | `POST /api/products/{productId}/reviews`, `/api/products/{productId}/reviews/me` | own rule, before `catalog-public` | `reviews:write:own` |
+    | `GET /api/reviews` | own rule | `reviews:moderate` or `store:manage` |
+    | `PATCH /api/reviews/{reviewId}/status` | own rule | `reviews:moderate` |
+    | `/api/wishlist`, `/api/wishlist/{productId}` | own rule | `wishlist:manage:own` |
     | `/api/products/{productId}/images`, `/api/products/{productId}/images/**` | `product-images` | `store:manage` |
     | `POST /api/categories`, `PUT` / `DELETE /api/categories/{categoryId}` | `categories-manage` | `categories:manage` |
 
     The api-gateway is the only entry point and the only place that authenticates and authorises: it validates the Firebase ID token, runs the logout/disable session check, applies the rule table above, strips any client-sent `X-User-*` headers and, for authenticated calls, sets `X-User-Id` (token `sub`), `X-User-Email` / `X-User-Name` (URL-encoded UTF-8, omitted if absent), `X-User-Roles` and `X-User-Permissions` (comma-joined effective permissions, `ADMIN` already expanded). product-service validates nothing: `GatewayUserFilter` builds the `CurrentUser` from these headers (authorities `ROLE_<role>`), and without `X-User-Id` the caller is anonymous; endpoints that need the caller's identity then return `401 UNAUTHORIZED`. `X-User-Permissions` is put into the Reactor context on its own, so it is read even when `X-User-Id` is missing: `products:read` alone widens the catalog view, while the owner view and every write still need `X-User-Id`. One endpoint per resource: `GET /api/products` and `GET /api/products/{productId}` return the public view by default and the widened view (any status, hidden products, the `status` filter, the `updatedAt` sort, and the managed fields `vendorId`, `sku`, `status`, `vendorActive`, `createdAt`, `updatedAt`) when `products:read` is forwarded, or for the caller's own store when `store:manage` is forwarded (rule 11). The headers are trusted because the service binds to `127.0.0.1` (§3) and is reachable only through the gateway or from the other services. See [07-roles-and-permissions.md](../01-cross-cutting/07-roles-and-permissions.md).
+
+22. **Reviews:** one per customer and product (`409 REVIEW_ALREADY_EXISTS`), only when order-service reports a delivery and never for a product of the caller's own store (`403 REVIEW_NOT_ALLOWED`). The review id is derived from user and product, so two requests at the same time still give one review. The author is shown by first name only.
+23. **Hidden reviews** are not public and do not count in the rating. The customer can still edit one, and it stays hidden, but cannot delete it (`409 REVIEW_HIDDEN`).
+24. **Product rating:** `ratingSum` and `ratingCount` change in the same transaction as the review. Product edits keep the stored values. `ratingAverage` has one decimal and is `0.0` without reviews.
+25. **Wishlist:** at most 200 products per customer (`409 WISHLIST_FULL`). Only visible products can be saved; one that is hidden later keeps only its name in the list.
+26. **Back in stock:** each customer who saved the product gets at most one `BACK_IN_STOCK` notification per product in 24 hours. The time is claimed in a transaction before sending and released if sending fails.
 
 ## 8. Scheduled jobs
 

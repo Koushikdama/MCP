@@ -11,6 +11,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import com.github.tomakehurst.wiremock.WireMockServer;
 import com.github.tomakehurst.wiremock.client.ResponseDefinitionBuilder;
 import com.shopmcp.product.client.dto.CreateInventoryRequestDto;
+import com.shopmcp.product.config.DownstreamProperties;
 import com.shopmcp.product.config.ServiceUrls;
 import com.shopmcp.product.exception.DownstreamTimeoutException;
 import com.shopmcp.product.exception.DownstreamUnavailableException;
@@ -49,7 +50,9 @@ class InventoryClientTest {
     void setUp() {
         server.resetAll();
         client = new InventoryClient(new InternalWebClientFactory(WebClient.builder()),
-                new ServiceUrls(server.baseUrl(), server.baseUrl()), new DownstreamGuard());
+                new ServiceUrls(server.baseUrl(), server.baseUrl(), server.baseUrl(),
+                        server.baseUrl()), new DownstreamGuard(),
+                new DownstreamProperties(Duration.ofSeconds(1), Duration.ofSeconds(1)));
     }
 
     @Test
@@ -89,7 +92,7 @@ class InventoryClientTest {
 
     @Test
     void slowInventoryTimesOutAfterRetries() {
-        server.stubFor(post(urlEqualTo(INVENTORY)).willReturn(json(201, "{}").withFixedDelay(2_500)));
+        server.stubFor(post(urlEqualTo(INVENTORY)).willReturn(json(201, "{}").withFixedDelay(1_500)));
 
         StepVerifier.create(client.createInventory(REQUEST))
                 .expectError(DownstreamTimeoutException.class)

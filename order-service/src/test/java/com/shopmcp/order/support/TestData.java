@@ -46,7 +46,9 @@ public final class TestData {
         return new OrderProperties(Duration.ofMinutes(15), Duration.ofSeconds(30), 15,
                 new OrderProperties.Shipping(new BigDecimal("499.00"), new BigDecimal("49.00")),
                 new OrderProperties.ExpiryJob(Duration.ofSeconds(60), Duration.ofSeconds(30), 100, 4),
-                new OrderProperties.Idempotency(Duration.ofHours(24), Duration.ofMinutes(2), "0 0 * * * *", 1000));
+                new OrderProperties.Idempotency(Duration.ofHours(24), Duration.ofMinutes(2), "0 0 * * * *", 1000),
+                new OrderProperties.Returns(Duration.ofDays(7), Duration.ofMinutes(2), 50),
+                new OrderProperties.Payouts(new BigDecimal("10.00"), 200));
     }
 
     public static ClientProperties clientProperties() {
@@ -67,6 +69,21 @@ public final class TestData {
 
     public static CurrentUser staff(String... permissions) {
         return new CurrentUser(ADMIN_ID, "admin@example.com", "Admin", Set.of("ADMIN"), Set.of(permissions));
+    }
+
+    public static Order deliveredOrder(String userId, Instant deliveredAt) {
+        Order order = shippedOrder(userId);
+        order.getItems().forEach(item -> item.deliver(deliveredAt));
+        order.setDeliveredAt(deliveredAt);
+        order.setStatus(OrderStatus.DELIVERED);
+        return order;
+    }
+
+    public static Order shippedOrder(String userId) {
+        Order order = confirmedOrder(userId);
+        order.getItems().forEach(item -> item.ship("BlueDart", "BD123456", NOW));
+        order.setStatus(OrderStatus.SHIPPED);
+        return order;
     }
 
     public static Order pendingOrder(String userId) {

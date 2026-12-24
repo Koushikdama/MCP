@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import com.google.cloud.firestore.Firestore;
 import com.shopmcp.vendor.config.FirebaseProperties;
+import com.shopmcp.vendor.entity.StoreRating;
 import com.shopmcp.vendor.entity.Vendor;
 import com.shopmcp.vendor.entity.VendorStatus;
 import com.shopmcp.vendor.entity.VendorStatusHistory;
@@ -15,6 +16,7 @@ import com.shopmcp.vendor.repository.support.FirestoreReactive;
 import com.shopmcp.vendor.support.VendorFixtures;
 import com.shopmcp.vendor.util.Ids;
 import com.shopmcp.vendor.web.PageQuery;
+import java.math.BigDecimal;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
@@ -232,6 +234,13 @@ class VendorRepositoryEmulatorTest {
         VendorSearch allNewestFirst = new VendorSearch(Optional.empty(), Optional.empty(),
                 VendorSortField.CREATED_AT, true);
         StepVerifier.create(vendorRepository.count(allNewestFirst)).expectNext(3L).expectComplete().verify(TIMEOUT);
+        VendorSearch future = new VendorSearch(Optional.empty(), Optional.empty(), VendorSortField.CREATED_AT, true,
+                Instant.now().plusSeconds(3600), null);
+        StepVerifier.create(vendorRepository.count(future)).expectNext(0L).expectComplete().verify(TIMEOUT);
+        VendorSearch past = new VendorSearch(Optional.of(VendorStatus.APPROVED), Optional.empty(),
+                VendorSortField.CREATED_AT, true, null, Instant.now().plusSeconds(3600));
+        StepVerifier.create(vendorRepository.search(past, PageQuery.of(0, 10)).count())
+                .expectNext(2L).expectComplete().verify(TIMEOUT);
         VendorSearch pendingOnly = new VendorSearch(Optional.of(VendorStatus.PENDING), Optional.empty(),
                 VendorSortField.STORE_NAME, false);
         StepVerifier.create(vendorRepository.search(pendingOnly, PageQuery.of(0, 10)).map(Vendor::id))
@@ -275,6 +284,35 @@ class VendorRepositoryEmulatorTest {
                 .expectNext(vendor.id())
                 .expectComplete()
                 .verify(TIMEOUT);
+    }
+
+    @Test
+    void ratingSurvivesAProfileEditThatLoadedTheVendorEarlier() {
+        Vendor vendor = pending("Kaveri Handlooms", "kaveri-handlooms");
+        StoreRating rating = new StoreRating(new BigDecimal("4.3"), 7);
+        StepVerifier.create(insert(vendor)).expectNextCount(1).expectComplete().verify(TIMEOUT);
+
+        StepVerifier.create(vendorRepository.updateRating(vendor.id(), rating))
+                .expectNext(true).expectComplete().verify(TIMEOUT);
+        StepVerifier.create(vendorRepository.update(vendor.approve("admin-1", Instant.now())))
+                .assertNext(saved -> assertThat(saved.rating()).isEqualTo(rating))
+                .expectComplete()
+                .verify(TIMEOUT);
+
+        StepVerifier.create(vendorRepository.findById(vendor.id()))
+                .assertNext(stored -> {
+                    assertThat(stored.rating()).isEqualTo(rating);
+                    assertThat(stored.version()).isEqualTo(1L);
+                    assertThat(stored.isApproved()).isTrue();
+                })
+                .expectComplete()
+                .verify(TIMEOUT);
+    }
+
+    @Test
+    void ratingOfUnknownVendorIsNotStored() {
+        StepVerifier.create(vendorRepository.updateRating(Ids.newId(), new StoreRating(BigDecimal.ONE, 1)))
+                .expectNext(false).expectComplete().verify(TIMEOUT);
     }
 
     private Mono<Vendor> insert(Vendor vendor) {

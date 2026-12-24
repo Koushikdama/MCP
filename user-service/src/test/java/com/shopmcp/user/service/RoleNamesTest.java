@@ -25,7 +25,7 @@ class RoleNamesTest {
         assertThat(permissions.claims(List.of("USER", "SUPPORT_AGENT", "AUDITOR")))
                 .containsExactly("orders:read", "payments:read", "users:read");
         assertThat(permissions.claims(List.of("USER", "ADMIN", "SUPPORT_AGENT"))).isEmpty();
-        assertThat(permissions.effective(List.of("USER", "ADMIN"))).hasSize(11);
+        assertThat(permissions.effective(List.of("USER", "ADMIN"))).hasSize(16);
         assertThat(permissions.effective(List.of("USER", "VENDOR"))).isEmpty();
     }
 }

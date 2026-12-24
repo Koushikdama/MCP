@@ -167,15 +167,15 @@ class InternalPaymentControllerTest {
     @Test
     void refundNotAllowedIsAConflict() {
         when(refundService.refund(eq(PaymentFixtures.PAYMENT_ID), any())).thenReturn(Mono.error(
-                RefundNotAllowedException.amountMismatch(PaymentFixtures.succeededPayment(),
-                        new BigDecimal("1000.00"))));
+                RefundNotAllowedException.amountTooHigh(PaymentFixtures.succeededPayment(),
+                        new BigDecimal("3000.00"))));
 
-        refund(PaymentFixtures.PAYMENT_ID, REFUND_BODY.replace("2647.00", "1000.00"))
+        refund(PaymentFixtures.PAYMENT_ID, REFUND_BODY.replace("2647.00", "3000.00"))
                 .expectStatus().isEqualTo(409)
                 .expectBody()
                 .jsonPath("$.code").isEqualTo("REFUND_NOT_ALLOWED")
                 .jsonPath("$.detail")
-                .isEqualTo("Refund amount 1000.00 must equal the refundable amount 2647.00 (full refunds only).");
+                .isEqualTo("Refund amount 3000.00 exceeds the refundable amount 2647.00.");
     }
 
     @Test

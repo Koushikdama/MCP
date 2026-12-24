@@ -7,7 +7,9 @@ import java.util.List;
 public record ManagedProductResponse(String id, String vendorId, String sku, String name, String slug,
                                      String description, String brand, BigDecimal price, BigDecimal mrp,
                                      String currency, String status, boolean vendorActive,
-                                     CategoryRefResponse category, List<ProductImageResponse> images,
+                                     boolean deactivatedByAdmin, CategoryRefResponse category,
+                                     List<ProductImageResponse> images,
                                      List<ProductAttributeResponse> attributes, InventoryInfoResponse inventory,
-                                     long version, Instant createdAt, Instant updatedAt) {
+                                     BigDecimal ratingAverage, long ratingCount, long version,
+                                     Instant createdAt, Instant updatedAt) {
 }

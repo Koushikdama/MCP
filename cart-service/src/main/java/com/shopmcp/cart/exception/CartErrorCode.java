@@ -9,6 +9,7 @@ public enum CartErrorCode {
     MAX_QUANTITY_EXCEEDED(HttpStatus.BAD_REQUEST, "Maximum quantity exceeded"),
     PRODUCT_NOT_FOUND(HttpStatus.NOT_FOUND, "Product not found"),
     PRODUCT_NOT_PURCHASABLE(HttpStatus.CONFLICT, "Product not purchasable"),
+    OWN_PRODUCT(HttpStatus.CONFLICT, "Own product"),
     INSUFFICIENT_STOCK(HttpStatus.CONFLICT, "Insufficient stock");
 
     private final HttpStatus status;

@@ -74,6 +74,24 @@ public class NotificationTemplateRegistry {
                 "Your store has been suspended and your products are hidden. Contact support for details."));
         templates.put(NotificationType.LOW_STOCK, new NotificationContent("Low stock alert",
                 "One of your products is running low. Restock soon to avoid missing orders."));
+        templates.put(NotificationType.REVIEW_RECEIVED, new NotificationContent("New review",
+                "A customer reviewed one of your products."));
+        templates.put(NotificationType.BACK_IN_STOCK, new NotificationContent("Back in stock",
+                "A product on your wishlist is available again."));
+        templates.put(NotificationType.RETURN_REQUESTED, new NotificationContent("Return requested",
+                "A customer wants to return an item. Accept or reject it from your returns page."));
+        templates.put(NotificationType.RETURN_COMPLETED, new NotificationContent("Return accepted",
+                "Your return was accepted and the refund is on its way to your original payment method."));
+        templates.put(NotificationType.RETURN_REJECTED, new NotificationContent("Return not accepted",
+                "Your return was not accepted. See the reason on your returns page."));
+        templates.put(NotificationType.SUPPORT_QUERY_RECEIVED, new NotificationContent("Customer message",
+                "A customer is waiting for an answer."));
+        templates.put(NotificationType.SUPPORT_REPLY, new NotificationContent("We replied to your message",
+                "There is a new reply to your message."));
+        templates.put(NotificationType.SUPPORT_CLOSED, new NotificationContent("Your message was closed",
+                "Your message is now closed. Send a new one if you still need help."));
+        templates.put(NotificationType.PAYOUT_PAID, new NotificationContent("Payout sent",
+                "A payout was recorded for your store."));
         return templates;
     }
 }

@@ -28,7 +28,8 @@ Legend: 🔑 `perm` = requires that permission (any role holding it) · 🔒 int
 | 9 | POST | `/internal/inventory/reservations` | 🔒 order | Reserve stock for an order (all‑or‑nothing) |
 | 10 | POST | `/internal/inventory/reservations/{reservationId}/commit` | 🔒 order | Commit after payment success |
 | 11 | POST | `/internal/inventory/reservations/{reservationId}/release` | 🔒 order | Release (cancel, timeout, compensation) |
-| 12 | POST | `/internal/inventory/returns` | 🔒 order | Return stock of a cancelled confirmed order |
+| 12 | POST | `/internal/inventory/returns` | 🔒 order | Return stock of a cancelled confirmed order or of a return after delivery |
+| 13 | GET | `/internal/inventory/summary` | 🔒 order | Stock counts (products, low, out of stock), optionally of one vendor |
 
 All public endpoints are served by `InventoryController`. `/internal/**` endpoints are hidden from Swagger (`springdoc.paths-to-exclude: /internal/**`); `/v3/api-docs` lists only the six `/api/inventory` paths.
 
@@ -709,7 +710,7 @@ curl -s -X POST http://localhost:8084/internal/inventory/reservations/2b7e9c1d-4
 | Method & path | `POST /internal/inventory/returns` |
 | Via gateway | — (Internal — not routed by gateway) |
 | Access | 🔒 internal — order-service (cancel of a `CONFIRMED` order) |
-| Idempotent | **yes, per `orderId + productId`** (unique movement key). Replays return the same response |
+| Idempotent | **yes, per `orderId + productId`**, or per `returnId + productId` when `returnId` is sent (unique movement key). Replays return the same response |
 
 **Request headers**: `X-Correlation-Id`, `X-User-Id`, `Content-Type`.
 
@@ -726,15 +727,17 @@ curl -s -X POST http://localhost:8084/internal/inventory/reservations/2b7e9c1d-4
 | Field | Type | Required | Rules |
 |---|---|---|---|
 | `orderId` | UUID string | yes | must have a `COMMITTED` reservation |
+| `returnId` | UUID string | no | id of a return after delivery. Several returns of one order need different ids; the same id again changes nothing |
 | `items` | array | yes | `1..50` lines, distinct `productId`s |
 | `items[].productId` | UUID string | yes | must be part of that reservation |
-| `items[].quantity` | int | yes | `1..` reserved quantity of that product |
+| `items[].quantity` | int | yes | `1..` quantity of that product not yet returned |
 
 **Processing flow**
 1. Validate.
 2. `findByOrderId(orderId)` → empty → `404 RESERVATION_NOT_FOUND`; status `≠ COMMITTED` → `409 RESERVATION_NOT_ACTIVE` (a not‑yet‑paid order must be *released*, not returned).
 3. Check each line against the reservation items: unknown product or `quantity > reserved` → `400 VALIDATION_FAILED` (field `items[i]`). Nothing is changed if any line is invalid.
-4. For each line **sorted by `productId`**, in **its own transaction**:
+   A line that is not a replay must also fit the quantity not yet returned for the order, else the same `400`.
+4. All lines are applied in **one Firestore transaction** together with `returnedQuantities` on the reservation. The movement key is `returnId` (or `orderId` without it) + `productId` + `RETURN`; a line whose movement exists is counted and skipped. After commit, products that came back from 0 are announced to product-service. The steps below describe the equivalent SQL, per line:
    1. `existsByReferenceIdAndProductIdAndType(orderId, productId, RETURN)` → already returned → count it, skip.
    2. `increaseAvailable(productId, null, q, maxStock)`; `readQuantities`; insert `RETURN` movement (`reference_type ORDER`, `reference_id = orderId`, `quantity_delta +q`); `resetLowStockFlag(productId)`.
    3. A concurrent duplicate hits `uk_stock_movements_ref` → `DuplicateKeyException` → this line's transaction rolls back (the increment is undone) → count as already returned.
@@ -748,7 +751,7 @@ curl -s -X POST http://localhost:8084/internal/inventory/reservations/2b7e9c1d-4
 **Error responses**
 | Status | Code | When |
 |---|---|---|
-| 400 | `VALIDATION_FAILED` / `MALFORMED_REQUEST` | Invalid body; product not in the reservation; quantity above reserved |
+| 400 | `VALIDATION_FAILED` / `MALFORMED_REQUEST` | Invalid body; product not in the reservation; quantity above reserved or above what is not yet returned |
 | 404 | `RESERVATION_NOT_FOUND` | No reservation for `orderId` |
 | 409 | `RESERVATION_NOT_ACTIVE` | Reservation not `COMMITTED` |
 

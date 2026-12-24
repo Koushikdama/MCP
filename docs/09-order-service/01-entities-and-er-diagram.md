@@ -381,11 +381,18 @@ public class IdempotencyRecord extends BaseEntity {
 | Enum (package `entity`) | Values | Notes |
 |---|---|---|
 | `OrderStatus` | `PENDING_PAYMENT`, `PAYMENT_FAILED`, `CONFIRMED`, `PARTIALLY_SHIPPED`, `SHIPPED`, `DELIVERED`, `CANCELLED` | Shared enum ([conventions §6](../01-cross-cutting/01-api-conventions.md#6-shared-enums-used-across-services--do-not-rename)) |
-| `FulfilmentStatus` | `PENDING`, `SHIPPED`, `DELIVERED`, `CANCELLED` | Shared enum |
+| `FulfilmentStatus` | `PENDING`, `SHIPPED`, `DELIVERED`, `CANCELLED`, `RETURNED` | Shared enum |
 | `CancellationReason` | `USER_REQUESTED`, `ADMIN_CANCELLED`, `PAYMENT_TIMEOUT`, `OUT_OF_STOCK` | Shared enum |
 | `ChangedByRole` | `USER`, `VENDOR`, `ADMIN`, `SYSTEM` | Local. `ADMIN` means "caller acting with `orders:manage`" (system `ADMIN` or custom‑role staff), not literally the `ADMIN` role |
 | `IdempotencyScope` | `CHECKOUT`, `PAY` | Local |
 | `PaymentStatusSnapshot` | `SUCCEEDED`, `FAILED`, `REFUNDED` | Local copy of payment-service's `PaymentStatus` (never import another service's classes) |
+| `CouponType` | `PERCENT`, `FIXED` | Local |
+| `ReturnReason` | `DAMAGED`, `WRONG_ITEM`, `NOT_AS_DESCRIBED`, `NO_LONGER_NEEDED`, `OTHER` | Local |
+| `ReturnStatus` | `REQUESTED`, `ACCEPTED`, `COMPLETED`, `REJECTED`, `CANCELLED` | Local |
+| `EarningStatus` | `UNPAID`, `ON_HOLD`, `PAID`, `REVERSED` | Local |
+| `SupportQueryType` / `SupportQueryStatus` | `QUERY`, `FEEDBACK` / `OPEN`, `ANSWERED`, `CLOSED` | Local |
+
+**Feature collections (Firestore):** `coupons`, `coupon_redemptions`, `returns`, `vendor_earnings` (one per sold line, id = order item id), `vendor_accounts` (running totals per store), `payouts`, `support_queries`. An order also stores `couponCode` and `discount`; a line stores `discount`, `returnedQuantity` and `openReturnId`.
 
 **Which timestamps are set by which status**
 

@@ -10,8 +10,10 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.shopmcp.user.client.FirebaseIdentityClient;
+import com.shopmcp.user.dto.request.InternalUserSearchRequest;
 import com.shopmcp.user.dto.request.UpdateUserStatusRequest;
 import com.shopmcp.user.dto.request.UserSearchRequest;
+import com.shopmcp.user.dto.response.UserCountsResponse;
 import com.shopmcp.user.entity.User;
 import com.shopmcp.user.entity.UserStatus;
 import com.shopmcp.user.exception.AdminTargetForbiddenException;
@@ -170,7 +172,7 @@ class UserManagementServiceTest {
         when(permissionResolver.load()).thenReturn(Mono.just(new RolePermissions(Map.of())));
 
         StepVerifier.create(service.detail("admin-2"))
-                .assertNext(detail -> assertThat(detail.permissions()).hasSize(11).isSorted())
+                .assertNext(detail -> assertThat(detail.permissions()).hasSize(16).isSorted())
                 .verifyComplete();
     }
 
@@ -179,5 +181,22 @@ class UserManagementServiceTest {
         when(userRepository.findById("ghost")).thenReturn(Mono.empty());
 
         StepVerifier.create(service.detail("ghost")).expectError(UserNotFoundException.class).verify();
+    }
+
+    @Test
+    void countsTotalActiveDisabledAndNewUsers() {
+        when(userRepository.count(any())).thenReturn(Mono.just(5L), Mono.just(2L), Mono.just(3L));
+
+        StepVerifier.create(service.counts(Users.CREATED, null))
+                .expectNext(new UserCountsResponse(7, 5, 2, 3))
+                .verifyComplete();
+    }
+
+    @Test
+    void dateRangeNeedsCreationSort() {
+        StepVerifier.create(service.find(new InternalUserSearchRequest(null, null, null, Users.CREATED, null, null,
+                        null, "email,asc")))
+                .expectError(ValidationException.class)
+                .verify();
     }
 }

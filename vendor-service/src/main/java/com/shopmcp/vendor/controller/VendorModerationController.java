@@ -34,7 +34,8 @@ public class VendorModerationController {
     }
 
     @PostMapping("/{vendorId}/approve")
-    @Operation(summary = "Approve a pending application", description = "Grants the VENDOR role first")
+    @Operation(summary = "Approve a pending application",
+            description = "Grants the VENDOR role first. Admins cannot approve their own store")
     public Mono<VendorDetailResponse> approve(
             @PathVariable @Pattern(regexp = ValidationPatterns.UUID, message = ValidationPatterns.UUID_MESSAGE)
             String vendorId) {
@@ -62,7 +63,8 @@ public class VendorModerationController {
     }
 
     @PostMapping("/{vendorId}/reactivate")
-    @Operation(summary = "Reactivate a suspended vendor", description = "Shows the vendor's products first")
+    @Operation(summary = "Reactivate a suspended vendor",
+            description = "Shows the vendor's products first. Admins cannot reactivate their own store")
     public Mono<VendorDetailResponse> reactivate(
             @PathVariable @Pattern(regexp = ValidationPatterns.UUID, message = ValidationPatterns.UUID_MESSAGE)
             String vendorId) {

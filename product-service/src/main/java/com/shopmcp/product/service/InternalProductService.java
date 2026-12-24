@@ -1,9 +1,11 @@
 package com.shopmcp.product.service;
 
 import com.shopmcp.product.dto.request.ProductBatchRequest;
+import com.shopmcp.product.dto.response.ProductCountsResponse;
 import com.shopmcp.product.dto.response.ProductSnapshotResponse;
 import com.shopmcp.product.dto.response.VisibilityUpdateResponse;
 import com.shopmcp.product.entity.Product;
+import com.shopmcp.product.entity.ProductStatus;
 import com.shopmcp.product.mapper.ProductMapper;
 import com.shopmcp.product.repository.ProductRepository;
 import java.util.List;
@@ -35,6 +37,13 @@ public class InternalProductService {
                         .map(products::get)
                         .map(ProductMapper::toSnapshot)
                         .toList());
+    }
+
+    public Mono<ProductCountsResponse> counts(String vendorId) {
+        return Mono.zip(productRepository.countByStatus(vendorId, ProductStatus.ACTIVE),
+                        productRepository.countByStatus(vendorId, ProductStatus.INACTIVE))
+                .map(counts -> new ProductCountsResponse(counts.getT1() + counts.getT2(), counts.getT1(),
+                        counts.getT2()));
     }
 
     public Mono<VisibilityUpdateResponse> updateVendorVisibility(String vendorId, boolean vendorActive) {

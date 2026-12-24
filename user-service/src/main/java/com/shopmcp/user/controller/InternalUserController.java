@@ -1,20 +1,28 @@
 package com.shopmcp.user.controller;
 
 import com.shopmcp.user.dto.request.ChangeRoleRequest;
+import com.shopmcp.user.dto.request.InternalUserSearchRequest;
 import com.shopmcp.user.dto.response.InternalAddressResponse;
+import com.shopmcp.user.dto.response.ManagedUserSummaryResponse;
+import com.shopmcp.user.dto.response.PageResponse;
+import com.shopmcp.user.dto.response.UserCountsResponse;
 import com.shopmcp.user.dto.response.UserSummaryResponse;
 import com.shopmcp.user.security.GatewayHeaders;
 import com.shopmcp.user.service.InternalUserService;
 import com.shopmcp.user.service.RoleAssignmentService;
+import com.shopmcp.user.service.UserManagementService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
+import java.time.Instant;
+import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
@@ -26,17 +34,35 @@ public class InternalUserController {
 
     private final InternalUserService internalUserService;
     private final RoleAssignmentService roleAssignmentService;
+    private final UserManagementService userManagementService;
 
     public InternalUserController(InternalUserService internalUserService,
-                                  RoleAssignmentService roleAssignmentService) {
+                                  RoleAssignmentService roleAssignmentService,
+                                  UserManagementService userManagementService) {
         this.internalUserService = internalUserService;
         this.roleAssignmentService = roleAssignmentService;
+        this.userManagementService = userManagementService;
     }
 
     @GetMapping("/admins")
     @Operation(summary = "List active admins", description = "Active holders of the system ADMIN role.")
     public Flux<UserSummaryResponse> admins() {
         return internalUserService.activeAdmins();
+    }
+
+    @PostMapping("/search")
+    @Operation(summary = "Search users", description = "Used by the platform dashboard in order-service.")
+    public Mono<PageResponse<ManagedUserSummaryResponse>> search(
+            @Valid @RequestBody InternalUserSearchRequest request) {
+        return userManagementService.find(request);
+    }
+
+    @GetMapping("/summary")
+    @Operation(summary = "User counts", description = "Totals by status and sign-ups in a period.")
+    public Mono<UserCountsResponse> counts(
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE_TIME) Instant from,
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE_TIME) Instant to) {
+        return userManagementService.counts(from, to);
     }
 
     @GetMapping("/{userId}")

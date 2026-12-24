@@ -124,6 +124,30 @@ class FulfilmentRepositoryEmulatorTest {
                 .verifyComplete();
     }
 
+    @Test
+    void totalsAddUpLinesUnitsAndAmountOfAVendorInAPeriod() {
+        String vendorId = Ids.newId();
+        Instant base = Instant.parse("2034-05-01T00:00:00Z");
+        Order first = placed(TestData.confirmedOrder(Ids.newId()), vendorId, Ids.newId(), base);
+        Order second = placed(TestData.confirmedOrder(Ids.newId()), vendorId, Ids.newId(), base.plusSeconds(60));
+        Order late = placed(TestData.confirmedOrder(Ids.newId()), vendorId, Ids.newId(), base.plus(Duration.ofDays(5)));
+        insertAll(first, second, late);
+        Instant to = base.plus(Duration.ofDays(1));
+
+        StepVerifier.create(fulfilments.totals(new FulfilmentSearchCriteria(vendorId, null, FulfilmentStatus.PENDING,
+                        base, to)))
+                .assertNext(totals -> {
+                    assertThat(totals.orderLines()).isEqualTo(2);
+                    assertThat(totals.units()).isEqualTo(2);
+                    assertThat(totals.amount()).isEqualByComparingTo("2598.00");
+                })
+                .verifyComplete();
+        StepVerifier.create(fulfilments.totals(new FulfilmentSearchCriteria(vendorId, null, FulfilmentStatus.SHIPPED,
+                        base, to)))
+                .assertNext(totals -> assertThat(totals.amount()).isEqualByComparingTo("0.00"))
+                .verifyComplete();
+    }
+
     private static Order placed(Order order, String firstVendor, String secondVendor, Instant createdAt) {
         order.getItems().get(0).setVendorId(firstVendor);
         order.getItems().get(1).setVendorId(secondVendor);

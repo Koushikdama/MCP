@@ -167,11 +167,12 @@ public class AuthService {
     }
 
     private Mono<User> provision(User user, NewIdentity identity) {
-        return identityClient.createUser(identity)
+        return Mono.defer(() -> identityClient.createUser(identity)
                 .then(Mono.defer(() -> completeSignup(user))
                         .onErrorResume(error -> compensateSignup(user.id(), error)))
                 .then(Mono.defer(() -> notificationPublisher.welcome(user)))
-                .thenReturn(user);
+                .thenReturn(user)
+                .cache());
     }
 
     private Mono<Void> completeSignup(User user) {

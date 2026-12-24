@@ -35,6 +35,8 @@ public final class OrderStore {
             documents.put(order.getId(), mapper.toDocument(order));
             return Mono.just(get(order.getId()));
         }));
+        when(repository.update(anyString(), any(), any())).thenAnswer(invocation ->
+                repository.update(invocation.getArgument(0), invocation.<Consumer<Order>>getArgument(1)));
         when(repository.update(anyString(), any())).thenAnswer(invocation -> Mono.defer(() -> {
             String orderId = invocation.getArgument(0);
             Consumer<Order> change = invocation.getArgument(1);

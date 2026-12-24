@@ -20,7 +20,7 @@ payment-service owns **payments and refunds**. order-service asks it to charge a
 - The customer‑facing `Idempotency-Key` header. order-service validates it and derives the internal key it sends here.
 - Preventing two successful payments for one order. order-service's state machine and optimistic lock do that (see rule 9).
 - Notifications. order-service sends `ORDER_CONFIRMED` / `PAYMENT_FAILED`.
-- Partial refunds, payouts to vendors, settlements, multi‑currency (non‑goals in v1).
+- Paying money out to vendors (order-service only records payouts), settlements, multi‑currency (non‑goals in v1).
 - Card tokenisation. A real provider's client SDK produces the token. In the mock, the token is one of the test tokens in §8.
 
 ## 3. At a glance
@@ -200,7 +200,7 @@ payment-service/src/main/java/com/shopmcp/payment/
 8. **A charge runs to completion even if the caller hangs up.** The provider call + insert are detached from the HTTP subscription, so order-service's 5 s timeout does not cancel a charge that the provider already accepted.
 9. **Several payments per order are allowed** (a failed attempt followed by a successful one). payment-service does **not** enforce "at most one `SUCCEEDED` per order". order-service only calls charge for orders in `PENDING_PAYMENT` / `PAYMENT_FAILED` and moves the order under an optimistic lock.
 10. **Status transitions:** `SUCCEEDED → REFUNDED` only. `FAILED` and `REFUNDED` are terminal. See [04 §10](04-sequence-flows.md#10-payment-status-state-machine).
-11. **Full refunds only (v1).** A refund needs `status = SUCCEEDED` **and** `amount == payments.amount - refunded_amount`. Anything else → `409 REFUND_NOT_ALLOWED`. The schema (`refunded_amount`, a `refunds` table) is ready for partial refunds later.
+11. **Partial refunds.** A refund needs `status = SUCCEEDED` **and** `amount <= payments.amount - refunded_amount`. Anything else → `409 REFUND_NOT_ALLOWED`. The payment stays `SUCCEEDED` until the whole amount is refunded, then becomes `REFUNDED`.
 12. **Refund idempotency.** `refunds.idempotency_key` is `UNIQUE`. Same key for the same payment → `200` with the current `PaymentDto`, no new refund. Same key for another payment → `422 IDEMPOTENCY_KEY_REUSED`.
 13. **One refund transaction.** Insert the `refunds` row and update the payment (`status`, `refunded_amount`, `refunded_at`, `version`) atomically. `@Version` turns a concurrent refund with a different key into `409 REFUND_NOT_ALLOWED`.
 14. **Refund rows are append‑only.** They are never updated or deleted, so `refunds` deliberately has **no `updated_at`** column (an exception to the "every table has `updated_at`" convention in [04 §3](../01-cross-cutting/04-database-strategy.md#3-schema-conventions)).

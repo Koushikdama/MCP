@@ -68,6 +68,7 @@ Stable codes, the contract between services, clients and MCP tools. `type` URI =
 | `VENDOR_APPLICATION_EXISTS` | 409 | User already applied (PENDING / APPROVED / SUSPENDED) |
 | `STORE_NAME_TAKEN` | 409 | Store name already used |
 | `INVALID_VENDOR_STATE` | 409 | e.g. approving an already approved vendor, suspending a pending one |
+| `CANNOT_APPROVE_OWN_STORE` | 409 | An admin approves or reactivates the store they own |
 | `VENDOR_NOT_ACTIVE` | 403 | Vendor action by a non‑APPROVED vendor |
 
 ## product-service
@@ -78,12 +79,18 @@ Stable codes, the contract between services, clients and MCP tools. `type` URI =
 | `CATEGORY_ALREADY_EXISTS` | 409 | Duplicate category slug |
 | `CATEGORY_NOT_EMPTY` | 409 | Deleting a category that has products or children |
 | `CATEGORY_DEPTH_EXCEEDED` | 400 | Creating a third level |
+| `PRODUCT_DEACTIVATED_BY_ADMIN` | 409 | A store owner activates a product an admin deactivated |
 | `SKU_ALREADY_EXISTS` | 409 | SKU unique per vendor |
 | `INVALID_IMAGE` | 400 | Not JPEG/PNG/WEBP (checked by magic bytes) |
 | `IMAGE_TOO_LARGE` | 413 | > 2 MB |
 | `IMAGE_LIMIT_REACHED` | 409 | > 8 images per product |
 | `IMAGE_NOT_FOUND` | 404 | Unknown image id for this product |
 | `IMAGE_STORAGE_FAILED` | 502 | GitHub API error |
+| `REVIEW_NOT_ALLOWED` | 403 | The caller has not received the product |
+| `REVIEW_NOT_FOUND` | 404 | Unknown review |
+| `REVIEW_ALREADY_EXISTS` | 409 | One review per customer and product |
+| `REVIEW_HIDDEN` | 409 | The writer deletes a review an admin hid |
+| `WISHLIST_FULL` | 409 | More than 200 products |
 
 ## inventory-service
 | Code | HTTP | When |
@@ -102,6 +109,7 @@ Stable codes, the contract between services, clients and MCP tools. `type` URI =
 | `CART_EMPTY` | 409 | (used by order-service at checkout) |
 | `CART_LIMIT_REACHED` | 409 | > 50 distinct products |
 | `MAX_QUANTITY_EXCEEDED` | 400 | Quantity > 10 per product |
+| `OWN_PRODUCT` | 409 | Vendor adds a product of their own store to the cart |
 | `PRODUCT_NOT_PURCHASABLE` | 409 | Product inactive or vendor suspended |
 
 ## order-service
@@ -112,12 +120,25 @@ Stable codes, the contract between services, clients and MCP tools. `type` URI =
 | `INVALID_ORDER_STATE` | 409 | Action not allowed in the current status (e.g. pay a CONFIRMED order, cancel a SHIPPED one) |
 | `ORDER_EXPIRED` | 409 | Paying after the 15‑minute window |
 | `PAYMENT_DECLINED` | 402 | Payment-service returned `FAILED` (order → PAYMENT_FAILED) |
+| `COUPON_NOT_FOUND` | 404 | Unknown coupon (admin endpoints) |
+| `COUPON_ALREADY_EXISTS` | 409 | Code already taken |
+| `COUPON_NOT_APPLICABLE` | 409 | Coupon refused; `reason` is `UNKNOWN`, `INACTIVE`, `NOT_STARTED`, `EXPIRED`, `USED_UP`, `ALREADY_USED`, `MINIMUM_NOT_REACHED` or `CHANGED` |
+| `RETURN_NOT_FOUND` | 404 | Unknown return, or one the caller may not see |
+| `RETURN_NOT_ALLOWED` | 409 | Not delivered, period over, too many units, another return is open, or the seller was already paid |
+| `INVALID_RETURN_STATE` | 409 | The return was already decided or withdrawn |
+| `CANNOT_DECIDE_OWN_RETURN` | 409 | An admin decides a return they requested |
+| `SUPPORT_QUERY_NOT_FOUND` | 404 | Unknown query, or someone else's |
+| `SUPPORT_QUERY_CLOSED` | 409 | Reply to a closed query |
+| `SUPPORT_QUERY_FULL` | 409 | 100 messages reached |
+| `NOTHING_TO_PAY` | 409 | The store has no earnings ready for payout |
+| `CANNOT_PAY_OWN_STORE` | 409 | An admin records a payout for their own store |
+| `PAYOUT_NOT_FOUND` | 404 | Unknown payout, or another store's |
 
 ## payment-service
 | Code | HTTP | When |
 |---|---|---|
 | `PAYMENT_NOT_FOUND` | 404 | Unknown or not owned |
-| `REFUND_NOT_ALLOWED` | 409 | Refund on a non‑SUCCEEDED payment or amount > paid |
+| `REFUND_NOT_ALLOWED` | 409 | Refund on a non‑SUCCEEDED payment or amount above what is still refundable |
 | `INVALID_PAYMENT_DETAILS` | 400 | CARD without `cardToken`, UPI without valid `upiId` |
 
 ## notification-service

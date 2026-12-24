@@ -1,12 +1,14 @@
 package com.shopmcp.vendor.service;
 
 import com.shopmcp.vendor.dto.request.ApplyVendorRequest;
+import com.shopmcp.vendor.dto.request.UpdateRatingRequest;
 import com.shopmcp.vendor.dto.request.UpdateVendorProfileRequest;
 import com.shopmcp.vendor.dto.response.PageResponse;
 import com.shopmcp.vendor.dto.response.VendorDetailResponse;
 import com.shopmcp.vendor.dto.response.VendorResponse;
 import com.shopmcp.vendor.dto.response.VendorSummaryResponse;
 import com.shopmcp.vendor.entity.StoreProfile;
+import com.shopmcp.vendor.entity.StoreRating;
 import com.shopmcp.vendor.entity.Vendor;
 import com.shopmcp.vendor.entity.VendorStatus;
 import com.shopmcp.vendor.entity.VendorStatusHistory;
@@ -108,6 +110,13 @@ public class VendorService {
     public Flux<VendorSummaryResponse> findByIds(Collection<String> vendorIds) {
         List<String> distinctIds = vendorIds.stream().distinct().toList();
         return vendorRepository.findAllById(distinctIds).map(VendorMapper::toSummary);
+    }
+
+    public Mono<Void> updateRating(String vendorId, UpdateRatingRequest request) {
+        return vendorRepository.updateRating(vendorId, new StoreRating(request.average(), request.count()))
+                .filter(Boolean::booleanValue)
+                .switchIfEmpty(Mono.error(VendorNotFoundException::byId))
+                .then();
     }
 
     private Mono<Vendor> findOwn(CurrentUser user) {

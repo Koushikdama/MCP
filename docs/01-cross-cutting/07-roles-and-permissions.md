@@ -33,7 +33,7 @@ Their permissions are defined in the gateway's `application.yml`, not in code an
 
 | Role | Who gets it | Permissions (gateway yml) | Assignable via the roles API |
 |---|---|---|---|
-| `USER` | Everyone at signup | The `OWN` permissions: `profile:manage:own`, `vendors:apply:own`, `cart:manage:own`, `orders:place:own`, `orders:read:own`, `orders:cancel:own`, `payments:read:own`, `notifications:manage:own` | ❌ |
+| `USER` | Everyone at signup | The `OWN` permissions: `profile:manage:own`, `vendors:apply:own`, `cart:manage:own`, `orders:place:own`, `orders:read:own`, `orders:cancel:own`, `payments:read:own`, `notifications:manage:own`, `reviews:write:own`, `wishlist:manage:own`, `orders:return:own`, `support:write:own` | ❌ |
 | `VENDOR` | Vendor approval flow only | `store:manage` (writes to the caller's own products, stock and fulfilments, and `PUT /api/vendors/me`). The service also requires the vendor's status to be `APPROVED` | ❌ (vendor-service grants it) |
 | `ADMIN` | Bootstrap admin, or granted by another holder of `roles:manage` | **Every** `DELEGABLE` permission **plus** `roles:manage` (§4). Its `permissions` claim is empty: the gateway takes ADMIN's permissions from its own config | ✅ (`roles:manage` only) |
 
@@ -62,6 +62,11 @@ Format `resource:action`, with `:own` for permissions over the caller's own data
 | `orders:read` | DELEGABLE | View all orders | `GET /api/orders[/{orderId}]` (`orders-read`) and `GET /api/fulfilments[/{fulfilmentId}]` (`fulfilments-read`): every order instead of the caller's own | order |
 | `orders:manage` | DELEGABLE | Mark orders delivered and cancel any order | `POST /api/orders/{orderId}/deliver` (`orders-deliver`), `POST /api/orders/{orderId}/cancel` on any order (`orders-cancel`) | order |
 | `payments:read` | DELEGABLE | View all payments | `GET /api/payments`, `GET /api/payments/{paymentId}` (`payments-read`): the whole ledger instead of the caller's own | payment |
+| `reviews:moderate` | DELEGABLE | Hide or show any product review | `PATCH /api/reviews/{reviewId}/status` (`reviews-moderate`), `GET /api/reviews` for every store (`reviews-read`) | product |
+| `coupons:manage` | DELEGABLE | Create and manage coupons | `/api/coupons[/{code}]` (`coupons-manage`) | order |
+| `support:manage` | DELEGABLE | Read, answer and close customer queries | `/api/support/queries/**` for every customer (`support-queries`, `support-close`) | order |
+| `payouts:read` | DELEGABLE | View vendor balances and payouts | `GET /api/payouts/balances`, `/api/payouts[/{payoutId}]`, `/api/payouts/earnings` (`payouts-balances`, `payouts-read`) | order |
+| `payouts:manage` | DELEGABLE | Record vendor payouts | `POST /api/payouts` (`payouts-record`) | order |
 | `roles:manage` | SYSTEM | Manage roles and assign them to users | `/api/roles/**`, `GET /api/permissions` (`roles`), `PATCH /api/users/{userId}/roles` (`users-roles`) | user |
 | `store:manage` | SYSTEM | Run the caller's own shop, its products, stock and fulfilments | `product-create`, `product-update`, `product-status` (own), `product-images`, `inventory-read` (own), `inventory-write`, `fulfilments-read` (own), `fulfilments-ship`, `vendor-store-update` | vendor, product, inventory, order |
 | `profile:manage:own` | OWN | Read and update the caller's own profile and addresses | `/api/users/me/**` (`own-profile`) | user |
@@ -72,6 +77,10 @@ Format `resource:action`, with `:own` for permissions over the caller's own data
 | `orders:cancel:own` | OWN | Cancel the caller's own orders | `POST /api/orders/{orderId}/cancel` (`orders-cancel`) | order |
 | `payments:read:own` | OWN | View payments for the caller's own orders | `GET /api/payments[/{paymentId}]` (`payments-read`) | payment |
 | `notifications:manage:own` | OWN | Read and mark the caller's own notifications | `/api/notifications/**` (`notifications`) | notification |
+| `reviews:write:own` | OWN | Review products the caller received | `POST /api/products/{productId}/reviews`, `/reviews/me` (`reviews-write`, `reviews-own`) | product |
+| `wishlist:manage:own` | OWN | Use the caller's own wishlist | `/api/wishlist/**` (`wishlist`) | product |
+| `orders:return:own` | OWN | Return items of the caller's own orders | `POST /api/returns`, `POST /api/returns/{returnId}/cancel`, `GET /api/returns/**` (`returns-request`, `returns-read`) | order |
+| `support:write:own` | OWN | Send queries and feedback and read the answers | `/api/support/queries/**` (`support-queries`) | order |
 
 The full ordered rule table is in [02-authentication-authorization.md §5.3](02-authentication-authorization.md#53-gateway-rule-table).
 
@@ -99,7 +108,7 @@ The gateway enforces this: when it computes the effective permissions it keeps o
 | # | Rule | Error |
 |---|---|---|
 | R1 | Custom role name: `^[A-Z][A-Z0-9_]{2,39}$`, unique, not reserved | 400 `VALIDATION_FAILED` / 400 `RESERVED_ROLE_NAME` / 409 `ROLE_ALREADY_EXISTS` |
-| R2 | A custom role has **1–11** distinct permissions, all `DELEGABLE` catalog ids (`SYSTEM` and `OWN` ids are rejected) | 400 `INVALID_PERMISSION` |
+| R2 | A custom role has **1–16** distinct permissions, all `DELEGABLE` catalog ids (`SYSTEM` and `OWN` ids are rejected) | 400 `INVALID_PERMISSION` |
 | R3 | Role **name is immutable**. Description and permissions are editable (PUT replaces the set) | — |
 | R4 | System roles can't be edited or deleted | 409 `SYSTEM_ROLE_IMMUTABLE` |
 | R5 | A role assigned to any user can't be deleted. Revoke it from users first (`GET /api/roles/{id}/users` lists them) | 409 `ROLE_IN_USE` |

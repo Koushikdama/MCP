@@ -8,6 +8,7 @@ import com.google.cloud.firestore.Firestore;
 import com.google.cloud.firestore.Query;
 import com.google.cloud.firestore.WriteBatch;
 import com.shopmcp.product.entity.Product;
+import com.shopmcp.product.entity.ProductStatus;
 import com.shopmcp.product.repository.support.FirestoreReactive;
 import com.shopmcp.product.repository.support.FirestoreValues;
 import com.shopmcp.product.web.PageQuery;
@@ -119,7 +120,12 @@ public class ProductRepository {
     }
 
     public Mono<Long> count(ProductFilter filter) {
-        return FirestoreReactive.count(filtered(filter));
+        Query query = filtered(filter);
+        return FirestoreReactive.count(filter.excludedVendorId() == null ? query : query.orderBy(rangeField(filter)));
+    }
+
+    public Mono<Long> countByStatus(String vendorId, ProductStatus status) {
+        return count(ProductFilter.managed(null, List.of(), vendorId, status));
     }
 
     public Mono<Long> updateVendorActive(String vendorId, boolean vendorActive, Instant now) {
@@ -169,7 +175,21 @@ public class ProductRepository {
         if (filter.maxPriceMinor() != null) {
             query = query.whereLessThanOrEqualTo(ProductDocuments.PRICE_MINOR, filter.maxPriceMinor());
         }
+        if (filter.createdFrom() != null) {
+            query = query.whereGreaterThanOrEqualTo(ProductDocuments.CREATED_AT,
+                    FirestoreValues.timestamp(filter.createdFrom()));
+        }
+        if (filter.createdTo() != null) {
+            query = query.whereLessThan(ProductDocuments.CREATED_AT, FirestoreValues.timestamp(filter.createdTo()));
+        }
+        if (filter.excludedVendorId() != null) {
+            query = query.whereNotEqualTo(ProductDocuments.VENDOR_ID, filter.excludedVendorId());
+        }
         return query;
+    }
+
+    private static String rangeField(ProductFilter filter) {
+        return filter.hasPriceRange() ? ProductDocuments.PRICE_MINOR : ProductDocuments.CREATED_AT;
     }
 
     private static String tokenField(ProductFilter.TokenScope scope) {

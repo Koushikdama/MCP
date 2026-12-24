@@ -46,16 +46,18 @@ public class ReservationService {
     private final StockTransactionRunner transactions;
     private final StockReservationRepository reservations;
     private final LowStockService lowStockService;
+    private final BackInStockService backInStockService;
     private final InventoryProperties properties;
     private final Clock clock;
     private final Counter reservationFailures;
 
     public ReservationService(StockTransactionRunner transactions, StockReservationRepository reservations,
-                              LowStockService lowStockService, InventoryProperties properties, Clock clock,
-                              MeterRegistry meterRegistry) {
+                              LowStockService lowStockService, BackInStockService backInStockService,
+                              InventoryProperties properties, Clock clock, MeterRegistry meterRegistry) {
         this.transactions = transactions;
         this.reservations = reservations;
         this.lowStockService = lowStockService;
+        this.backInStockService = backInStockService;
         this.properties = properties;
         this.clock = clock;
         this.reservationFailures = Counter.builder(FAILURE_METRIC).register(meterRegistry);
@@ -98,14 +100,15 @@ public class ReservationService {
         return locate(reservationId)
                 .flatMap(located -> transactions.run(transaction -> current(transaction, located)
                         .flatMap(reservation -> switch (reservation.status()) {
-                            case RELEASED, EXPIRED -> Mono.just(reservation);
+                            case RELEASED, EXPIRED -> Mono.just(TransactionOutcome.withoutAlerts(reservation));
                             case COMMITTED -> Mono.error(new ReservationNotActiveException("Reservation "
                                     + reservationId + " is COMMITTED; committed stock is returned via returns."));
                             case RESERVED -> transaction.findItems(reservation.productIds())
                                     .map(items -> releaseStock(transaction, reservation, items,
                                             ReservationStatus.RELEASED, null, performedBy));
                         })))
-                .map(ReservationMapper::toDto);
+                .flatMap(outcome -> backInStockService.announce(outcome.backInStock())
+                        .thenReturn(ReservationMapper.toDto(outcome.value())));
     }
 
     public Mono<Boolean> expire(StockReservation candidate) {
@@ -113,8 +116,8 @@ public class ReservationService {
                         .filter(StockReservation::isActive)
                         .flatMap(reservation -> transaction.findItems(reservation.productIds())
                                 .map(items -> releaseStock(transaction, reservation, items,
-                                        ReservationStatus.EXPIRED, EXPIRED_NOTE, EXPIRY_PERFORMER)))
-                        .map(released -> true))
+                                        ReservationStatus.EXPIRED, EXPIRED_NOTE, EXPIRY_PERFORMER))))
+                .flatMap(outcome -> backInStockService.announce(outcome.backInStock()).thenReturn(true))
                 .defaultIfEmpty(false);
     }
 
@@ -168,14 +171,17 @@ public class ReservationService {
         }
         StockReservation committed = reservation.committed(now);
         transaction.saveReservation(committed);
-        return new TransactionOutcome<>(committed, alerts);
+        return TransactionOutcome.withLowStock(committed, alerts);
     }
 
-    private StockReservation releaseStock(StockTransaction transaction, StockReservation reservation,
-                                          Map<String, InventoryItem> items, ReservationStatus finalStatus,
-                                          String note, String performedBy) {
+    private TransactionOutcome<StockReservation> releaseStock(StockTransaction transaction,
+                                                              StockReservation reservation,
+                                                              Map<String, InventoryItem> items,
+                                                              ReservationStatus finalStatus, String note,
+                                                              String performedBy) {
         Instant now = clock.instant();
         MovementReference reference = MovementReference.reservation(reservation.reservationId());
+        List<String> backInStock = new ArrayList<>();
         for (ReservationItem line : reservation.items()) {
             InventoryItem item = heldItem(items, reservation, line);
             InventoryItem changed = item.withQuantities(item.availableQuantity() + line.quantity(),
@@ -183,10 +189,13 @@ public class ReservationService {
             transaction.saveItem(lowStockService.resetIfRecovered(changed));
             transaction.createMovement(StockMovement.of(changed, StockMovementType.RELEASE, line.quantity(),
                     -line.quantity(), reference, note, performedBy));
+            if (BackInStockService.isBackInStock(item, changed)) {
+                backInStock.add(changed.productId());
+            }
         }
         StockReservation released = reservation.released(finalStatus, now);
         transaction.saveReservation(released);
-        return released;
+        return TransactionOutcome.withBackInStock(released, backInStock);
     }
 
     private Mono<StockReservation> locate(String reservationId) {

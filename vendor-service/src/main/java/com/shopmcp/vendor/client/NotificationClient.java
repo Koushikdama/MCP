@@ -21,7 +21,8 @@ public class NotificationClient {
 
     public NotificationClient(InternalWebClientFactory webClientFactory, ServiceUrls serviceUrls,
                               DownstreamGuard downstreamGuard, DownstreamProperties downstreamProperties) {
-        this.webClient = webClientFactory.create(serviceUrls.notificationService());
+        this.webClient = webClientFactory.create(serviceUrls.notificationService(),
+                downstreamProperties.responseTimeout());
         this.downstreamGuard = downstreamGuard;
         this.timeout = downstreamProperties.timeout();
     }

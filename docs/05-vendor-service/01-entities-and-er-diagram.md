@@ -57,6 +57,7 @@ One row per user who has ever applied. The row is updated in place through the w
 | `store_name` | `VARCHAR(100)` | NO | — | UNIQUE `uk_vendors_store_name` | Display name. Uniqueness is case‑ and accent‑insensitive through the collation |
 | `slug` | `VARCHAR(120)` | NO | — | UNIQUE `uk_vendors_slug` | URL‑friendly name, e.g. `acme-audio` |
 | `description` | `VARCHAR(1000)` | YES | `NULL` | — | Store description shown publicly |
+| `ratingAverage`, `ratingCount` | number | YES | absent = `0.0` / `0` | — | Rating of the visible reviews, pushed by product-service |
 | `business_email` | `VARCHAR(254)` | NO | — | — | Contact email. **Never public** |
 | `business_phone` | `VARCHAR(13)` | NO | — | — | `+91` followed by 10 digits. **Never public** |
 | `gstin` | `CHAR(15)` | NO | — | — | GST identification number, upper‑case. **Never public** |

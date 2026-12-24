@@ -604,7 +604,7 @@ curl -s -X POST $PAY \
   "type": "https://shopmcp.dev/errors/refund-not-allowed",
   "title": "Refund not allowed",
   "status": 409,
-  "detail": "Refund amount 1000.00 must equal the refundable amount 2647.00 (full refunds only).",
+  "detail": "Refund amount 1000.00 exceeds the refundable amount 647.00.",
   "instance": "/internal/payments/4a3b2c1d-9e8f-4a7b-8c6d-5e4f3a2b1c0d/refunds",
   "code": "REFUND_NOT_ALLOWED",
   "correlationId": "5a6b7c8d-9e0f-4a1b-8c2d-3e4f5a6b7c8d",

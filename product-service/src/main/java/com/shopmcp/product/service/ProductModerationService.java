@@ -33,16 +33,21 @@ public class ProductModerationService {
                                                      UpdateProductStatusRequest request) {
         return productRepository.findById(productId)
                 .switchIfEmpty(Mono.error(() -> new ProductNotFoundException(productId)))
-                .flatMap(existing -> existing.status() == request.status()
+                .flatMap(existing -> isUnchanged(existing, request.status())
                         ? Mono.just(existing)
                         : productRepository.update(productId,
-                                        current -> current.withStatus(request.status(), timeSource.now()))
+                                        current -> current.withModeratedStatus(request.status(), timeSource.now()))
                                 .switchIfEmpty(Mono.error(() -> new ProductNotFoundException(productId)))
                                 .doOnNext(updated -> logStatusChange(existing.status(), updated, moderator,
                                         request.reason())))
                 .flatMap(product -> categoryService.findById(product.categoryId())
                         .map(category -> ProductMapper.toManaged(product, category, null))
                         .defaultIfEmpty(ProductMapper.toManaged(product, null, null)));
+    }
+
+    private static boolean isUnchanged(Product product, ProductStatus requested) {
+        return product.status() == requested
+                && product.deactivatedByAdmin() == (requested == ProductStatus.INACTIVE);
     }
 
     private static void logStatusChange(ProductStatus from, Product updated, CurrentUser moderator, String reason) {

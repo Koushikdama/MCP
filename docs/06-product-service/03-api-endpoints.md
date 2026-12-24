@@ -24,6 +24,16 @@ Legend: 🌐 public · 🏪 `store:manage` (approved vendor, i.e. shop owner) ·
 | 13 | DELETE | `/api/categories/{categoryId}` | 🔑 `categories:manage` | `categories-manage` | Delete an empty category |
 | 14 | POST | `/internal/products/batch` | Internal | not routed, not in OpenAPI | Product snapshots for cart / order |
 | 15 | PATCH | `/internal/products/by-vendor/{vendorId}/visibility` | Internal | not routed, not in OpenAPI | Hide / show all products of a vendor |
+| 16 | POST | `/api/products/search` | 🌐, `scope = MY_STORE` needs `store:manage` | `catalog-search` | Search products with a JSON body, including a creation date range |
+| 17 | GET | `/internal/products/summary` | Internal | not routed, not in OpenAPI | Product counts, optionally of one vendor (order-service dashboards) |
+| 18 | GET | `/api/products/{productId}/reviews` | 🌐 | `catalog-public` | Visible reviews, newest first |
+| 19 | POST | `/api/products/{productId}/reviews` | 🔑 `reviews:write:own` | see README rule 21 | Review a delivered product |
+| 20 | GET, PUT, DELETE | `/api/products/{productId}/reviews/me` | 🔑 `reviews:write:own` | see README rule 21 | Read, edit or delete my review |
+| 21 | GET | `/api/reviews` | 🔑 `reviews:moderate` (all) or `store:manage` (own store) | see README rule 21 | List reviews, hidden ones included |
+| 22 | PATCH | `/api/reviews/{reviewId}/status` | 🔑 `reviews:moderate` | see README rule 21 | Hide or show a review |
+| 23 | GET | `/api/wishlist` | 🔑 `wishlist:manage:own` | see README rule 21 | My wishlist, newest first |
+| 24 | PUT, DELETE | `/api/wishlist/{productId}` | 🔑 `wishlist:manage:own` | see README rule 21 | Save or remove a product |
+| 25 | POST | `/internal/products/{productId}/back-in-stock` | Internal | not routed, not in OpenAPI | Notify the customers who saved the product |
 
 ## Conventions used on every endpoint
 
@@ -335,6 +345,23 @@ curl -s "http://localhost:8080/api/products?vendorId=7c9e6679-7425-40de-944b-e07
 
 The second call returns the widened view when the caller's effective permissions include `products:read` (the gateway forwards them); otherwise the same request returns the public view. The third call is a shop owner listing their own store (it replaces the old `GET /api/vendor/products`): every status, the old filters `q`, `status`, `categoryId`, `page`, `size`, `sort`, and the managed fields. Another owner sending the same `vendorId` gets only that store's visible products.
 
+#### Search with a body: `POST /api/products/search`
+
+Takes the filters of endpoint 3 as JSON, plus:
+
+| Field | Default | Meaning |
+|---|---|---|
+| `scope` | `CATALOG` | `CATALOG` is the shop. `MY_STORE` is the caller's own store in any status; it needs an `APPROVED` store and rejects another `vendorId` |
+| `createdFrom`, `createdTo` | — | Creation date range, `createdTo` excluded. Sorts by `createdAt` only and cannot be combined with `minPrice` or `maxPrice` |
+
+**Own products are hidden while shopping.** In both searches, a caller with `store:manage` who sets no `vendorId` does not see products of their own store. Callers with `products:read` see every product. If vendor-service is down, the shop stays open and own products may appear; checkout still refuses them.
+
+```bash
+curl -s -X POST http://localhost:8080/api/products/search \
+  -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"scope":"MY_STORE","createdFrom":"2026-12-01T00:00:00Z","page":0,"size":20}'
+```
+
 ### 4. Get product detail
 
 | | |
@@ -506,6 +533,7 @@ Writes go to the same `/api/products` resource. The gateway requires `store:mana
   "currency": "INR",
   "status": "ACTIVE",
   "vendorActive": true,
+  "deactivatedByAdmin": false,
   "category": { "id": "8d3f2a71-6c4b-4e19-a2d5-7f0b9c1e3a42", "name": "Audio", "slug": "audio" },
   "images": [],
   "attributes": [
@@ -624,6 +652,7 @@ curl -s -X POST http://localhost:8080/api/products \
   "currency": "INR",
   "status": "ACTIVE",
   "vendorActive": true,
+  "deactivatedByAdmin": false,
   "category": { "id": "8d3f2a71-6c4b-4e19-a2d5-7f0b9c1e3a42", "name": "Audio", "slug": "audio" },
   "images": [ { "id": "b8e2c4a6-1d3f-4e5a-9b7c-2d4f6a8c0e1b", "url": "https://raw.githubusercontent.com/koushikdama2003/shopmcp-images/main/products/7c9e6679-7425-40de-944b-e07fc1f90ae7/9f1c2d3e-4b5a-4c6d-8e7f-0a1b2c3d4e5f/b8e2c4a6-1d3f-4e5a-9b7c-2d4f6a8c0e1b.jpg", "contentType": "image/jpeg", "sizeBytes": 284512, "primary": true, "displayOrder": 0, "createdAt": "2026-10-14T10:20:02.004Z" } ],
   "attributes": [
@@ -690,8 +719,8 @@ curl -s -X PUT http://localhost:8080/api/products/9f1c2d3e-4b5a-4c6d-8e7f-0a1b2c
 
 **Processing flow**
 1. Validate. Resolve the caller from the gateway headers (`401 UNAUTHORIZED` without `X-User-Id`).
-2. **`products:moderate` forwarded → moderation rules** (`ProductModerationService`): `findById(productId)` with no store filter → `404 PRODUCT_NOT_FOUND` if unknown. Same status → no-op. Otherwise update (`@Version`). Log `INFO` "Product status moderated" with `productId`, `vendorId`, `from`, `to`, `moderatorUserId`, `reason`.
-3. **Else `store:manage` forwarded → owner rules**: resolve the caller's vendor (`403 VENDOR_NOT_ACTIVE` if not approved), `findByIdAndVendorId` → `404 PRODUCT_NOT_FOUND` when unknown or another store's product. Same status → no-op. Otherwise update (`@Version`, ownership re-checked inside the update). Log `INFO` "Product status changed" with `productId`, `from`, `to`, `userId`, `reason`.
+2. **`products:moderate` forwarded → moderation rules** (`ProductModerationService`): `findById(productId)` with no store filter → `404 PRODUCT_NOT_FOUND` if unknown. `INACTIVE` sets `deactivatedByAdmin = true`, also when the owner had already turned the product off; `ACTIVE` clears it. Nothing to change → no-op. Otherwise update (`@Version`). Log `INFO` "Product status moderated" with `productId`, `vendorId`, `from`, `to`, `moderatorUserId`, `reason`.
+3. **Else `store:manage` forwarded → owner rules**: resolve the caller's vendor (`403 VENDOR_NOT_ACTIVE` if not approved), `findByIdAndVendorId` → `404 PRODUCT_NOT_FOUND` when unknown or another store's product. Same status → no-op. `ACTIVE` while `deactivatedByAdmin` is `true` → `409 PRODUCT_DEACTIVATED_BY_ADMIN`. Otherwise update (`@Version`, ownership re-checked inside the update). Log `INFO` "Product status changed" with `productId`, `from`, `to`, `userId`, `reason`.
 4. **Neither** → `403 FORBIDDEN` (the gateway normally rejects this first).
 5. Return `ManagedProductResponse`.
 
@@ -708,6 +737,7 @@ curl -s -X PUT http://localhost:8080/api/products/9f1c2d3e-4b5a-4c6d-8e7f-0a1b2c
 | 403 | `FORBIDDEN` | Gateway rule `product-status` (neither permission), or the same check in product-service |
 | 403 | `VENDOR_NOT_ACTIVE` | Owner branch: vendor not `APPROVED` |
 | 404 | `PRODUCT_NOT_FOUND` | Unknown product; owner branch also another store's product |
+| 409 | `PRODUCT_DEACTIVATED_BY_ADMIN` | Owner branch: activating a product an admin deactivated |
 | 503 / 504 | `DOWNSTREAM_UNAVAILABLE` / `DOWNSTREAM_TIMEOUT` | Owner branch: vendor-service (cache miss) |
 
 **curl example**
@@ -1398,3 +1428,105 @@ curl -s -X PATCH http://localhost:8083/internal/products/by-vendor/1b4e28ba-2fa1
   -H "Content-Type: application/json" \
   -d '{ "vendorActive": false }'
 ```
+
+---
+
+## Reviews
+
+Every product response (summary, detail, managed) carries `ratingAverage` (one decimal, `0.0` without reviews) and `ratingCount`.
+
+### 18. List product reviews
+
+`GET /api/products/{productId}/reviews?rating=&page=&size=` — public. Visible reviews only, newest first, optional `rating` 1–5. A product that is not visible → `404 PRODUCT_NOT_FOUND`.
+
+```json
+{
+  "content": [
+    {
+      "id": "0b9f6a52-6f0e-3a8e-9d1c-2f4b6a8c0e13",
+      "productId": "2e7d9c1b-8a6f-4e3d-b5c2-9f0a1e2d3c4b",
+      "authorName": "Asha",
+      "rating": 4,
+      "title": "Solid",
+      "comment": "Good battery.",
+      "createdAt": "2026-12-24T10:15:30Z",
+      "updatedAt": "2026-12-24T10:15:30Z"
+    }
+  ],
+  "page": 0, "size": 20, "totalElements": 1, "totalPages": 1
+}
+```
+
+### 19. Review a product
+
+`POST /api/products/{productId}/reviews` → `201 Created`, `Location: /api/products/{productId}/reviews/me`.
+
+```json
+{ "rating": 4, "title": "Solid", "comment": "Good battery." }
+```
+
+| Field | Type | Required | Rules |
+|---|---|---|---|
+| `rating` | int | yes | 1–5 |
+| `title` | string | no | ≤ 100 |
+| `comment` | string | no | ≤ 2000 |
+
+The response adds `productName`, `vendorId` and `status` to the public fields, and `hiddenReason` when the review is hidden.
+
+| Status | Code | When |
+|---|---|---|
+| 400 | `VALIDATION_FAILED` | Invalid body |
+| 403 | `REVIEW_NOT_ALLOWED` | Not delivered to the caller, or a product of the caller's own store |
+| 404 | `PRODUCT_NOT_FOUND` | Unknown or hidden product |
+| 409 | `REVIEW_ALREADY_EXISTS` | The caller already reviewed the product |
+| 503 / 504 | `DOWNSTREAM_UNAVAILABLE` / `DOWNSTREAM_TIMEOUT` | order-service cannot be asked |
+
+### 20. My review
+
+`GET`, `PUT` (same body as #19) → `200`, `DELETE` → `204` on `/api/products/{productId}/reviews/me`. No review → `404 REVIEW_NOT_FOUND`. A hidden review stays hidden after an edit; deleting it → `409 REVIEW_HIDDEN`.
+
+### 21. List reviews
+
+`GET /api/reviews?vendorId=&productId=&status=&rating=&page=&size=`, newest first, hidden ones included. `status` is `VISIBLE` or `HIDDEN`.
+
+- With `reviews:moderate`: every store, and `userId` of the author.
+- Otherwise: the caller's own approved store, without `userId`. `vendorId` → `400 VALIDATION_FAILED`; store not approved → `403 VENDOR_NOT_ACTIVE`.
+
+### 22. Hide or show a review
+
+`PATCH /api/reviews/{reviewId}/status` → `200` with the full review.
+
+```json
+{ "status": "HIDDEN", "reason": "Abusive language" }
+```
+
+`reason` (≤ 500) is required for `HIDDEN` → else `400 VALIDATION_FAILED`. Unknown review → `404 REVIEW_NOT_FOUND`. The product and store ratings follow.
+
+## Wishlist
+
+### 23. My wishlist
+
+`GET /api/wishlist?page=&size=`, newest first. `product` is the product summary of #3; it is left out when the product is no longer visible, and `available` is then `false`. `inStock` is `null` when inventory-service cannot be asked.
+
+```json
+{
+  "content": [
+    {
+      "productId": "2e7d9c1b-8a6f-4e3d-b5c2-9f0a1e2d3c4b",
+      "productName": "Acme Earbuds",
+      "available": false,
+      "inStock": false,
+      "addedAt": "2026-12-24T10:15:30Z"
+    }
+  ],
+  "page": 0, "size": 20, "totalElements": 1, "totalPages": 1
+}
+```
+
+### 24. Save or remove a product
+
+`PUT /api/wishlist/{productId}` → `201` when added, `200` when it was already saved; the body is one item of #23. Hidden or unknown product → `404 PRODUCT_NOT_FOUND`; more than 200 products → `409 WISHLIST_FULL`. `DELETE /api/wishlist/{productId}` → `204`, also when it was not saved.
+
+### 25. Back in stock
+
+`POST /internal/products/{productId}/back-in-stock`, no body → `202 Accepted`. Called by inventory-service. The notifications are sent in the background; a hidden or unknown product notifies nobody.

@@ -80,6 +80,31 @@ class VendorControllersTest {
     private Firestore firestore;
 
     @Test
+    void apiDocsOfferSignInOnVendorReads() {
+        webTestClient.get().uri("/v3/api-docs")
+                .exchange()
+                .expectStatus().isOk()
+                .expectBody()
+                .jsonPath("$.paths['/api/vendors'].get.security[*].oauth2").isNotEmpty()
+                .jsonPath("$.paths['/api/vendors/{vendorId}'].get.security[*].oauth2").isNotEmpty();
+    }
+
+    @Test
+    void ratingUpdateIsStoredAndValidated() {
+        when(vendorService.updateRating(eq(VENDOR_ID), argThat(request -> request != null && request.count() == 3)))
+                .thenReturn(Mono.empty());
+
+        webTestClient.put().uri("/internal/vendors/{vendorId}/rating", VENDOR_ID)
+                .contentType(MediaType.APPLICATION_JSON).bodyValue("{\"average\":4.7,\"count\":3}")
+                .exchange()
+                .expectStatus().isNoContent();
+        webTestClient.put().uri("/internal/vendors/{vendorId}/rating", VENDOR_ID)
+                .contentType(MediaType.APPLICATION_JSON).bodyValue("{\"average\":5.1,\"count\":3}")
+                .exchange()
+                .expectStatus().isBadRequest();
+    }
+
+    @Test
     void publicListNeedsNoTokenAndHidesPrivateFields() {
         givenPublicList();
 

@@ -15,6 +15,7 @@ shopmcp:
   services:
     vendor-service: http://localhost:8082
     notification-service: http://localhost:8088
+    product-service: http://localhost:8083
   inventory:
     max-stock-per-product: 1000000
     default-low-stock-threshold: 5

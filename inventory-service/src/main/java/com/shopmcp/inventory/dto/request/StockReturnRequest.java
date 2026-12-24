@@ -11,5 +11,6 @@ import org.hibernate.validator.constraints.UUID;
 
 public record StockReturnRequest(
         @NotBlank @UUID String orderId,
-        @NotEmpty @Size(max = 50) @DistinctProductIds List<@Valid @NotNull StockItemRequest> items) {
+        @NotEmpty @Size(max = 50) @DistinctProductIds List<@Valid @NotNull StockItemRequest> items,
+        @UUID String returnId) {
 }

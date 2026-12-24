@@ -9,12 +9,15 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.shopmcp.product.client.dto.AvailabilityDto;
 import com.shopmcp.product.dto.request.ProductSearchCriteria;
+import com.shopmcp.product.dto.request.ProductSearchRequest;
+import com.shopmcp.product.dto.request.SearchScope;
 import com.shopmcp.product.entity.Product;
 import com.shopmcp.product.entity.ProductStatus;
 import com.shopmcp.product.exception.ProductNotFoundException;
@@ -25,6 +28,7 @@ import com.shopmcp.product.repository.ProductSortField;
 import com.shopmcp.product.support.TestData;
 import com.shopmcp.product.web.PageQuery;
 import java.math.BigDecimal;
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -389,6 +393,67 @@ class ProductQueryServiceTest {
         StepVerifier.create(service.findById(PRODUCT_ID, CatalogViewer.owner(VENDOR_B)))
                 .assertNext(detail -> assertThat(detail.status()).isNull())
                 .verifyComplete();
+    }
+
+    @Test
+    void shoppingVendorDoesNotSeeTheirOwnProducts() {
+        assertThat(filterOf(request(SearchScope.CATALOG, null, null, null, null, null), CatalogViewer.owner(VENDOR_A)))
+                .satisfies(filter -> {
+                    assertThat(filter.excludedVendorId()).isEqualTo(VENDOR_A);
+                    assertThat(filter.status()).isEqualTo(ProductStatus.ACTIVE);
+                });
+    }
+
+    @Test
+    void administratorsAndOtherStorePagesExcludeNothing() {
+        assertThat(filterOf(request(SearchScope.CATALOG, null, null, null, null, null), CatalogViewer.everything())
+                .excludedVendorId()).isNull();
+        assertThat(filterOf(request(SearchScope.CATALOG, VENDOR_B, null, null, null, null),
+                CatalogViewer.owner(VENDOR_A)).excludedVendorId()).isNull();
+    }
+
+    @Test
+    void myStoreScopeUsesTheCallersStoreAndDateRange() {
+        Instant from = Instant.parse("2026-12-01T00:00:00Z");
+        Instant to = Instant.parse("2026-12-31T00:00:00Z");
+
+        ProductFilter filter = filterOf(request(SearchScope.MY_STORE, null, null, from, to, null),
+                CatalogViewer.owner(VENDOR_A));
+
+        assertThat(filter.vendorId()).isEqualTo(VENDOR_A);
+        assertThat(filter.excludedVendorId()).isNull();
+        assertThat(filter.status()).isNull();
+        assertThat(filter.createdFrom()).isEqualTo(from);
+        assertThat(filter.createdTo()).isEqualTo(to);
+    }
+
+    @Test
+    void invalidSearchCombinationsAreRejected() {
+        Instant from = Instant.parse("2026-12-01T00:00:00Z");
+        List<ProductSearchRequest> invalid = List.of(
+                request(SearchScope.MY_STORE, VENDOR_B, null, null, null, null),
+                request(SearchScope.CATALOG, null, BigDecimal.ONE, from, null, null),
+                request(SearchScope.CATALOG, null, null, from, from, null),
+                request(SearchScope.CATALOG, null, null, from, null, "name,asc"));
+
+        invalid.forEach(request -> StepVerifier.create(service.find(request, CatalogViewer.owner(VENDOR_A)))
+                .expectError(ValidationException.class)
+                .verify());
+    }
+
+    private ProductFilter filterOf(ProductSearchRequest request, CatalogViewer viewer) {
+        when(categoryService.searchableCategoryIds(null)).thenReturn(Mono.just(List.of()));
+        when(productRepository.search(any(), any(), anyBoolean(), any())).thenReturn(Flux.empty());
+        when(productRepository.count(any())).thenReturn(Mono.just(0L));
+        StepVerifier.create(service.find(request, viewer)).expectNextCount(1).verifyComplete();
+        ArgumentCaptor<ProductFilter> filter = ArgumentCaptor.forClass(ProductFilter.class);
+        verify(productRepository, atLeastOnce()).count(filter.capture());
+        return filter.getValue();
+    }
+
+    private static ProductSearchRequest request(SearchScope scope, String vendorId, BigDecimal minPrice, Instant from,
+                                                Instant to, String sort) {
+        return new ProductSearchRequest(scope, null, null, null, vendorId, minPrice, null, from, to, null, null, sort);
     }
 
     private static ProductSearchCriteria criteria(String q, String categoryId, BigDecimal minPrice,

@@ -2,12 +2,14 @@ package com.shopmcp.order.repository;
 
 import com.google.cloud.firestore.CollectionReference;
 import com.google.cloud.firestore.DocumentReference;
+import com.google.cloud.firestore.DocumentSnapshot;
 import com.google.cloud.firestore.Firestore;
 import com.google.cloud.firestore.Query;
 import com.google.cloud.firestore.Transaction;
 import com.shopmcp.order.entity.Fulfilment;
 import com.shopmcp.order.entity.Order;
 import com.shopmcp.order.entity.OrderStatus;
+import com.shopmcp.order.entity.VendorEarning;
 import com.shopmcp.order.exception.OrderNotFoundException;
 import com.shopmcp.order.exception.OrderNumberCollisionException;
 import com.shopmcp.order.repository.support.FirestoreReactive;
@@ -16,6 +18,8 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Consumer;
+import java.util.function.Function;
+import java.util.stream.Stream;
 import org.springframework.stereotype.Repository;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
@@ -50,11 +54,14 @@ public class OrderRepository {
         Map<String, Object> guard = Map.of(OrderFields.ORDER_NUMBER, order.getOrderNumber(),
                 OrderFields.ID, order.getId(),
                 OrderFields.CREATED_AT, DocumentValues.timestamp(order.getCreatedAt()));
+        DocumentReference[] references = Stream.concat(Stream.of(guardRef),
+                CouponRedemptions.references(firestore, order).stream()).toArray(DocumentReference[]::new);
         return FirestoreReactive.transaction(firestore, transaction ->
-                        FirestoreReactive.mono(() -> transaction.get(guardRef)).flatMap(existing -> {
-                            if (existing.exists()) {
+                        FirestoreReactive.mono(() -> transaction.getAll(references)).flatMap(snapshots -> {
+                            if (snapshots.getFirst().exists()) {
                                 return Mono.error(new OrderNumberCollisionException(order.getOrderNumber()));
                             }
+                            CouponRedemptions.redeem(transaction, order, snapshots.subList(1, snapshots.size()));
                             transaction.create(orderRef, mapper.toDocument(order));
                             transaction.create(guardRef, guard);
                             writeFulfilments(transaction, order);
@@ -64,6 +71,11 @@ public class OrderRepository {
     }
 
     public Mono<Order> update(String orderId, Consumer<Order> change) {
+        return update(orderId, change, order -> List.of());
+    }
+
+    public Mono<Order> update(String orderId, Consumer<Order> change,
+                              Function<Order, List<VendorEarning>> newEarnings) {
         DocumentReference orderRef = orders().document(orderId);
         return FirestoreReactive.transaction(firestore, transaction ->
                         FirestoreReactive.mono(() -> transaction.get(orderRef)).flatMap(snapshot -> {
@@ -71,9 +83,14 @@ public class OrderRepository {
                                 return Mono.error(new OrderNotFoundException(orderId));
                             }
                             Order order = mapper.fromSnapshot(snapshot);
+                            boolean wasCancelled = order.getStatus() == OrderStatus.CANCELLED;
                             change.accept(order);
-                            transaction.set(orderRef, mapper.toDocument(order));
-                            writeFulfilments(transaction, order);
+                            write(transaction, order);
+                            if (!wasCancelled && order.getStatus() == OrderStatus.CANCELLED) {
+                                CouponRedemptions.release(firestore, transaction, order);
+                            }
+                            newEarnings.apply(order).forEach(earning ->
+                                    EarningWrites.create(firestore, transaction, earning));
                             return Mono.just(order);
                         }))
                 .onErrorMap(TransactionErrors::unwrap);
@@ -138,6 +155,19 @@ public class OrderRepository {
     private Flux<Order> page(Query query, PageQuery page) {
         return FirestoreReactive.documents(query.offset(page.offset()).limit(page.size()))
                 .map(mapper::fromSnapshot);
+    }
+
+    void write(Transaction transaction, Order order) {
+        transaction.set(reference(order.getId()), mapper.toDocument(order));
+        writeFulfilments(transaction, order);
+    }
+
+    DocumentReference reference(String orderId) {
+        return orders().document(orderId);
+    }
+
+    Order read(DocumentSnapshot snapshot) {
+        return mapper.fromSnapshot(snapshot);
     }
 
     private void writeFulfilments(Transaction transaction, Order order) {

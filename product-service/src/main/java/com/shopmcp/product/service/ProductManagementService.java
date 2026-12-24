@@ -12,8 +12,10 @@ import com.shopmcp.product.dto.response.ManagedProductResponse;
 import com.shopmcp.product.entity.Category;
 import com.shopmcp.product.entity.Product;
 import com.shopmcp.product.entity.ProductAttribute;
+import com.shopmcp.product.entity.ProductRating;
 import com.shopmcp.product.entity.ProductStatus;
 import com.shopmcp.product.exception.ErrorCode;
+import com.shopmcp.product.exception.ProductDeactivatedByAdminException;
 import com.shopmcp.product.exception.ProductNotFoundException;
 import com.shopmcp.product.exception.ShopException;
 import com.shopmcp.product.exception.SkuAlreadyExistsException;
@@ -111,13 +113,20 @@ public class ProductManagementService {
                         .flatMap(existing -> existing.status() == request.status()
                                 ? Mono.just(existing)
                                 : productRepository.update(productId,
-                                                current -> Ownership.requireOwned(current, vendor.id())
-                                                        .withStatus(request.status(), timeSource.now()))
+                                                current -> withOwnerStatus(Ownership.requireOwned(current, vendor.id()),
+                                                        request.status()))
                                         .switchIfEmpty(Mono.error(() -> new ProductNotFoundException(productId)))
                                         .doOnNext(updated -> logStatusChange(existing.status(), updated, user,
                                                 request.reason()))))
                 .flatMap(product -> optionalCategory(product.categoryId())
                         .map(category -> ProductMapper.toManaged(product, category.orElse(null), null)));
+    }
+
+    private Product withOwnerStatus(Product product, ProductStatus requested) {
+        if (product.deactivatedByAdmin() && requested == ProductStatus.ACTIVE) {
+            throw new ProductDeactivatedByAdminException();
+        }
+        return product.withStatus(requested, timeSource.now());
     }
 
     private Mono<InventoryDto> createInventory(Product product, CreateProductRequest request) {
@@ -167,7 +176,8 @@ public class ProductManagementService {
         return new Product(productId, vendorId, request.categoryId(), sku, name,
                 slugGenerator.productSlug(name, productId), Texts.trimToNull(request.description()),
                 Texts.trimToNull(request.brand()), price, mrpOrPrice(request.mrp(), price), Money.CURRENCY,
-                ProductStatus.ACTIVE, true, attributes(request.attributes()), List.of(), 0L, now, now);
+                ProductStatus.ACTIVE, true, false, attributes(request.attributes()), List.of(), 0L, now, now,
+                ProductRating.NONE);
     }
 
     private static Product.EditableFields editableFields(UpdateProductRequest request) {

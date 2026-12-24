@@ -50,7 +50,7 @@ class NotificationClientTest {
     void setUp() {
         server.resetAll();
         client = new NotificationClient(new InternalWebClientFactory(WebClient.builder()),
-                new DownstreamGuard(), new ServiceUrls(server.baseUrl(), server.baseUrl()));
+                new DownstreamGuard(), new ServiceUrls(server.baseUrl(), server.baseUrl(), server.baseUrl()));
     }
 
     @Test

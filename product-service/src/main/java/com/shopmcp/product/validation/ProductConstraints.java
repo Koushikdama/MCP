@@ -31,6 +31,11 @@ public final class ProductConstraints {
     public static final int BATCH_MAX = 100;
     public static final int ALT_TEXT_MAX = 255;
 
+    public static final int RATING_MIN = 1;
+    public static final int RATING_MAX = 5;
+    public static final int REVIEW_TITLE_MAX = 100;
+    public static final int REVIEW_COMMENT_MAX = 2000;
+
     private ProductConstraints() {
     }
 }

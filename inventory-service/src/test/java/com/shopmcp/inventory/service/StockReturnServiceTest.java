@@ -13,6 +13,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.shopmcp.inventory.client.NotificationClient;
+import com.shopmcp.inventory.client.ProductClient;
 import com.shopmcp.inventory.dto.request.StockItemRequest;
 import com.shopmcp.inventory.dto.request.StockReturnRequest;
 import com.shopmcp.inventory.entity.InventoryItem;
@@ -54,12 +55,16 @@ class StockReturnServiceTest {
     @Mock
     private NotificationClient notificationClient;
 
+    @Mock
+    private ProductClient productClient;
+
     private StockReturnService service;
 
     @BeforeEach
     void setUp() {
         TransactionStubs.runInside(runner, transaction);
-        service = new StockReturnService(runner, new LowStockService(notificationClient), Fixtures.CLOCK);
+        service = new StockReturnService(runner, new LowStockService(notificationClient),
+                new BackInStockService(productClient), Fixtures.CLOCK);
     }
 
     @Test
@@ -127,8 +132,25 @@ class StockReturnServiceTest {
         assertThat(movement.getValue().quantityDelta()).isEqualTo(1);
     }
 
+    @Test
+    void orderReturnedBeforeTrackingLeavesNothingToReturn() {
+        String returnId = "4f6a8b0c-2d3e-4f5a-9b1c-7d8e9f0a1b2c";
+        String legacy = StockMovement.keyOf(ORDER_ID, PRODUCT_A, StockMovementType.RETURN);
+        when(transaction.findReservation(ORDER_ID))
+                .thenReturn(Mono.just(reservation(ReservationStatus.COMMITTED, new ReservationItem(PRODUCT_A, 2))));
+        when(transaction.findExistingMovementIds(List.of(
+                StockMovement.keyOf(returnId, PRODUCT_A, StockMovementType.RETURN), legacy)))
+                .thenReturn(Mono.just(Set.of(legacy)));
+
+        StepVerifier.create(service.returnStock(new StockReturnRequest(ORDER_ID, List.of(line(PRODUCT_A, 1)),
+                        returnId), USER_ID))
+                .expectError(ValidationException.class)
+                .verify();
+        verify(transaction, never()).saveItem(any());
+    }
+
     private static StockReturnRequest request(StockItemRequest... lines) {
-        return new StockReturnRequest(ORDER_ID, List.of(lines));
+        return new StockReturnRequest(ORDER_ID, List.of(lines), null);
     }
 
     private static StockItemRequest line(String productId, int quantity) {

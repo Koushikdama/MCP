@@ -16,6 +16,10 @@ Order-service owns **orders, order items and their status history**, and is the 
 - Idempotency records for `checkout` and `pay` (24 h).
 - Expiry of unpaid orders (15 minutes) and clean-up of idempotency records.
 - Sending order notifications (fire-and-forget).
+- Coupons: rules, usage counting and the discount on each order line.
+- Customer returns: request, decision, refund and stock return.
+- Vendor earnings, commission and the record of payouts.
+- Customer queries and feedback.
 
 **Not responsible for**
 | Concern | Owner |
@@ -64,6 +68,7 @@ Order-service owns **orders, order items and their status history**, and is the 
 |---|---|
 | api-gateway | Customer, staff and shop-owner routes. The gateway validates the token and forwards the caller as `X-User-Id`, `X-User-Email`, `X-User-Name`, `X-User-Roles` and `X-User-Permissions` (effective permissions) |
 | mcp-server | Through the gateway with the user's token (`checkout`, `pay_order`, `cancel_order`, `list_orders`, `vendor_ship_item`, `admin_*`) |
+| product-service | `GET /internal/orders/deliveries` before it accepts a review |
 
 ### 4.3 Notifications sent
 
@@ -76,8 +81,13 @@ Order-service owns **orders, order items and their status history**, and is the 
 | Order cancelled (any reason) | `ORDER_CANCELLED` | `USER` → `user_id`; plus `VENDOR` → each vendor **if the order had been confirmed** | `IN_APP`, `EMAIL` |
 | Item shipped | `ORDER_SHIPPED` | `USER` → `user_id` | `IN_APP`, `EMAIL` |
 | Staff marks delivered | `ORDER_DELIVERED` | `USER` → `user_id` | `IN_APP` |
+| Return requested | `RETURN_REQUESTED` | `VENDOR` → the line's `vendorId` | `IN_APP`, `EMAIL` |
+| Return finished or rejected | `RETURN_COMPLETED`, `RETURN_REJECTED` | `USER` → the buyer | `IN_APP`, `EMAIL` |
+| Customer writes | `SUPPORT_QUERY_RECEIVED` | `ADMINS` | `IN_APP` |
+| Staff answers / closes | `SUPPORT_REPLY` / `SUPPORT_CLOSED` | `USER` → the writer | `IN_APP`, `EMAIL` / `IN_APP` |
+| Payout recorded | `PAYOUT_PAID` | `VENDOR` | `IN_APP`, `EMAIL` |
 
-All notifications use `referenceType: "ORDER"`, `referenceId: <orderId>`.
+Order notifications use `referenceType: "ORDER"`, `referenceId: <orderId>`; the others refer to their return, query or payout.
 
 ## 5. Configuration
 
@@ -126,7 +136,7 @@ shopmcp:
       cleanup-cron: "0 0 * * * *"       # hourly
       cleanup-batch-size: 1000
   clients:
-    default-timeout: 2s
+    default-timeout: 5s
     payment-timeout: 5s
     vendor-cache-ttl: 60s
     vendor-cache-size: 10000
@@ -242,7 +252,7 @@ order-service/src/main/java/com/shopmcp/order/
 7. **Idempotency** on `checkout` and `pay`: key = `(user_id, scope, Idempotency-Key)`. Same request hash → original status and body replayed; different hash → `422 IDEMPOTENCY_KEY_REUSED`; same key still running → `409 IDEMPOTENCY_REQUEST_IN_PROGRESS`. Records live 24 h.
 8. **Only final outcomes are stored** for replay (see [03-api-endpoints §0.3](03-api-endpoints.md#03-idempotency-what-is-stored)). "Unknown outcome" errors (payment 503/504) are never stored, so the client's retry with the *same* key re-executes and payment-service replays the original charge.
 9. **One payment at a time per order.** `/pay` takes a 30-second lease (`payment_lock_until`) with a conditional update; a second concurrent `/pay` (any key) or a cancel during payment → `409 INVALID_ORDER_STATE`. The expiry job skips leased orders.
-10. **Payment idempotency key sent to payment-service** = `"pay:" + orderId + ":" + clientIdempotencyKey`. Refund key = `"refund:" + orderId` (one full refund per order in v1).
+10. **Payment idempotency key sent to payment-service** = `"pay:" + orderId + ":" + clientIdempotencyKey`. Refund key = `"refund:" + orderId` (full refund on cancellation). A return refunds its own part with `"refund:return:" + returnId`.
 11. **Cancellation rules** (owner and staff): `PENDING_PAYMENT` / `PAYMENT_FAILED` (with no captured payment and no payment in progress) → release reservation **first**, then cancel; if inventory says the reservation is already `COMMITTED` (409 `RESERVATION_NOT_ACTIVE`) a payment won the race, so the order is **not** cancelled; `CONFIRMED` with **no** shipped item → refund + stock return; anything else → `409 INVALID_ORDER_STATE`. A caller holding `orders:manage` may cancel any order and must give a reason (5–255 characters, checked in `OrderCancellationService`); everyone else may cancel only their own orders and the reason is optional.
 12. **A fulfilment is one order line a shop must ship.** Its id is the order item id (a UUID). Fulfilments exist only for paid orders (`confirmedAt` set); an unpaid order has none. A caller with `orders:read` sees every shop's lines and the buyer (`userId`); any other caller sees only the lines of their own shop, never the buyer, other shops' lines, the order total or payment data. A line of another shop, or of an unpaid order → `404 FULFILMENT_NOT_FOUND`.
 13. **Own shop** = the vendor record of the caller in vendor-service, which must be `APPROVED` (cached 60 s). Otherwise `403 VENDOR_NOT_ACTIVE`. `/api/orders` keeps meaning "orders I placed": a shop owner is also a customer.
@@ -256,6 +266,10 @@ order-service/src/main/java/com/shopmcp/order/
 
 21. **Internal endpoints are hidden from OpenAPI** (`springdoc.paths-to-exclude: /internal/**`).
 22. **No internal token.** Calls to other services carry only `X-Correlation-Id` and, when acting for a gateway user, `X-User-Id` (jobs send none). `/internal/**` everywhere is protected by the network: each service binds `server.address: 127.0.0.1` (or runs inside a private network where only the gateway is exposed).
+23. **Coupons** are paid by the shop: vendors earn on the full line price. The discount is spread over the lines in proportion to their price and an order always costs at least ₹1. The shipping fee is judged on the subtotal before the discount. The coupon is counted in the same transaction that creates the order, so limits hold under load, and given back in the transaction that cancels it.
+24. **Returns** are possible for 7 days after delivery (`shopmcp.order.returns.window`), per unit, one open return per line. The refund is the price paid for those units after the discount; shipping is not refunded. The refund and stock calls carry the return id, so a repeat never pays twice. If accepting is interrupted, `ReturnRecoveryJob` finishes it. A line whose units are all returned becomes `RETURNED` and leaves the dashboard sales; a partly returned line still counts in full.
+25. **Earnings** are created on delivery with the commission of that moment (`shopmcp.order.payouts.commission-percent`, 10 %). They can be paid out after the return period, are held while a return is open, shrink with accepted returns and are paid at most once. Once paid out, the item can no longer be returned. Orders delivered before this feature have no earnings.
+26. **Nobody decides about themselves:** an admin cannot decide their own return or pay their own store.
 
 ## 8. Scheduled jobs
 
@@ -263,6 +277,7 @@ order-service/src/main/java/com/shopmcp/order/
 |---|---|---|
 | `OrderExpiryJob` | `fixedDelay = 60 s` | Picks up to **100** orders with `status IN (PENDING_PAYMENT, PAYMENT_FAILED) AND expires_at < now AND (payment_lock_until IS NULL OR payment_lock_until < now)`, oldest first. For each: release the reservation first (`RELEASED`/`EXPIRED`/404 → continue; **409 `RESERVATION_NOT_ACTIVE` = already `COMMITTED`, a payment won → skip, never cancel a paid order**; 503 → skip, retry next run), then conditional update to `CANCELLED (PAYMENT_TIMEOUT)` guarded by `version` + unpaid status + free lease (so it can never overwrite a concurrent successful pay), then notify `ORDER_CANCELLED`. **Recovery branch:** if the order already has `payment_status = SUCCEEDED` (payment captured but commit failed earlier), it tries commit → `CONFIRMED`; if the reservation is gone it refunds → `CANCELLED (PAYMENT_TIMEOUT)`. Processes with `flatMap(..., concurrency 4)`; one failing order never stops the batch. |
 | `IdempotencyCleanupJob` | `cron = 0 0 * * * *` (hourly) | `DELETE FROM idempotency_records WHERE expires_at < now LIMIT 1000`, repeated until fewer than 1000 rows are deleted. |
+| `ReturnRecoveryJob` | `fixedDelay = 60 s` | Finishes returns that stayed `ACCEPTED` for more than 2 minutes (refund, stock, `COMPLETED`), up to 50 per run |
 
 Both jobs run on every instance where `shopmcp.scheduling.enabled` is `true` (the default). That is safe because every write is conditional (`WHERE version = ?` / `WHERE expires_at < now`). With several instances, add ShedLock later to avoid duplicate work.
 

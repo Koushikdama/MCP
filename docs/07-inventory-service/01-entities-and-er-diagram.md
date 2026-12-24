@@ -123,6 +123,7 @@ public class InventoryItem extends BaseEntity {
 | `expires_at` | `DATETIME(6)` | no | — | — | `created_at + ttlMinutes` |
 | `committed_at` | `DATETIME(6)` | yes | `NULL` | — | Set on `COMMITTED` |
 | `released_at` | `DATETIME(6)` | yes | `NULL` | — | Set on `RELEASED` **and** `EXPIRED` |
+| `returnedQuantities` | map productId → int | yes | absent = nothing returned | ≤ reserved quantity | Units returned so far, over all returns of the order |
 | `created_at` | `DATETIME(6)` | no | — | — | |
 | `updated_at` | `DATETIME(6)` | no | — | — | |
 
@@ -200,7 +201,7 @@ Append‑only audit log. One row per product per stock change.
 | `performed_by` | `VARCHAR(64)` | yes | `NULL` | — | Vendor or staff `userId`, `X-User-Id` of an internal call, or `system:<job>` |
 | `created_at` | `DATETIME(6)` | no | — | — | Event time (no `updated_at`: rows are immutable) |
 
-**Idempotency key** `uk_stock_movements_ref (reference_id, product_id, type)`: the same reservation/order cannot produce two `RESERVE`, `COMMIT`, `RELEASE` or `RETURN` rows for one product. MySQL allows many rows where `reference_id IS NULL`, so manual `RESTOCK` / `ADJUSTMENT` rows are unlimited.
+**Idempotency key** `uk_stock_movements_ref (reference_id, product_id, type)`: a `RETURN` with a `returnId` uses that id in the key while `reference_id` stays the order. The same reservation/order cannot otherwise produce two `RESERVE`, `COMMIT`, `RELEASE` or `RETURN` rows for one product. MySQL allows many rows where `reference_id IS NULL`, so manual `RESTOCK` / `ADJUSTMENT` rows are unlimited.
 
 **Which reference each type uses**
 

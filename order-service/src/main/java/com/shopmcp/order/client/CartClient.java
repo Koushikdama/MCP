@@ -20,7 +20,7 @@ public class CartClient {
 
     public CartClient(InternalWebClientFactory factory, ServiceUrls urls, DownstreamGuard guard,
                       ClientProperties properties) {
-        this.webClient = factory.create(urls.cartService());
+        this.webClient = factory.create(urls.cartService(), properties.defaultResponseTimeout());
         this.guard = guard;
         this.timeout = properties.defaultTimeout();
     }

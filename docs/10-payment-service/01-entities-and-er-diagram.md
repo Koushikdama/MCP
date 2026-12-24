@@ -135,7 +135,7 @@ public class Payment extends BaseEntity {          // BaseEntity: id, createdAt,
 
 ## 3. Table `refunds`
 
-Append‑only ledger of refunds. In v1 a payment has at most one refund (full refund), but the 1‑to‑many shape is ready for partial refunds.
+Append‑only ledger of refunds. A payment can have several partial refunds: one per completed return, or one full refund on cancellation.
 
 | Column | Type | Null | Default | Constraints | Description |
 |---|---|---|---|---|---|

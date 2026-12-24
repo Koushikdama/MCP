@@ -43,7 +43,8 @@ public class OrderMapper {
 
     private OrderResponse response(Order order, boolean full) {
         return new OrderResponse(order.getId(), order.getOrderNumber(), full ? order.getUserId() : null,
-                order.getStatus(), order.getCancellationReason(), order.getSubtotal(), order.getShippingFee(),
+                order.getStatus(), order.getCancellationReason(), order.getSubtotal(), order.getCouponCode(),
+                order.getDiscount(), order.getShippingFee(),
                 order.getTotalAmount(), order.getCurrency(), order.getItemCount(), items(order),
                 toAddressResponse(order.getShippingAddress()), payment(order),
                 full ? order.getReservationId() : null, order.getNote(), order.getExpiresAt(),
@@ -69,7 +70,8 @@ public class OrderMapper {
     private OrderItemResponse item(OrderItem item) {
         return new OrderItemResponse(item.getId(), item.getProductId(), item.getVendorId(), item.getSku(),
                 item.getProductName(), item.getImageUrl(), item.getUnitPrice(), item.getQuantity(),
-                item.getLineTotal(), item.getFulfilmentStatus(), item.getCarrier(), item.getTrackingNumber(),
+                item.getLineTotal(), item.getDiscount(), item.getReturnedQuantity(), item.getOpenReturnId(),
+                item.getFulfilmentStatus(), item.getCarrier(), item.getTrackingNumber(),
                 item.getShippedAt(), item.getDeliveredAt());
     }
 

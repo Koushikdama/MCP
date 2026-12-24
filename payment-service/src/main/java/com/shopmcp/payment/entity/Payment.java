@@ -28,12 +28,13 @@ public record Payment(
         return amount.subtract(refundedAmount);
     }
 
-    public boolean isFullyRefundableBy(BigDecimal refund) {
-        return status.canRefund() && refundableAmount().compareTo(refund) == 0;
+    public boolean isRefundableBy(BigDecimal refund) {
+        return status.canRefund() && refundableAmount().compareTo(refund) >= 0;
     }
 
     public Payment refunded(BigDecimal refund, Instant at) {
-        return new Payment(id, orderId, userId, amount, currency, method, PaymentStatus.REFUNDED, failureCode,
+        PaymentStatus next = refundableAmount().compareTo(refund) == 0 ? PaymentStatus.REFUNDED : status;
+        return new Payment(id, orderId, userId, amount, currency, method, next, failureCode,
                 failureReason, providerReference, cardBrand, cardLast4, upiIdMasked, idempotencyKey,
                 refundedAmount.add(refund), at, createdAt, at, version + 1);
     }

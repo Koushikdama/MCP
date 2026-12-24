@@ -326,6 +326,15 @@ classDiagram
         VENDOR_REJECTED
         VENDOR_SUSPENDED
         LOW_STOCK
+        REVIEW_RECEIVED
+        BACK_IN_STOCK
+        RETURN_REQUESTED
+        RETURN_COMPLETED
+        RETURN_REJECTED
+        SUPPORT_QUERY_RECEIVED
+        SUPPORT_REPLY
+        SUPPORT_CLOSED
+        PAYOUT_PAID
     }
     class NotificationChannel {
         <<enumeration>>

@@ -8,7 +8,7 @@ Database `user_db` · MySQL 8.4 · InnoDB · `utf8mb4` / `utf8mb4_0900_ai_ci` ·
 erDiagram
     users ||--|{ user_roles : "has roles"
     roles ||--o{ user_roles : "assigned by name"
-    roles ||--o{ role_permissions : "grants 1 to 11 (custom)"
+    roles ||--o{ role_permissions : "grants 1 to 16 (custom)"
     users ||--o{ refresh_tokens : "owns sessions"
     users ||--o{ addresses : "has 0 to 5"
     users ||--o{ federated_identities : "signs in with"
@@ -487,7 +487,7 @@ All enums are stored as `VARCHAR(30)` and mapped by name, except `Permission`, w
 | Enum | Values | Used in | Notes |
 |---|---|---|---|
 | `SystemRole` | `USER`, `VENDOR`, `ADMIN` | Seeded `roles` rows (`is_system = TRUE`), code that needs a specific system role | Shared enum, owned here. Do not rename. **Role names are data**: `user_roles.role`, the JWT `roles` claim and DTO `role` fields are `String`s holding a system or custom name |
-| `Permission` | `USERS_READ("users:read")`, `USERS_MANAGE("users:manage")`, `VENDORS_READ("vendors:read")`, `VENDORS_MANAGE("vendors:manage")`, `CATEGORIES_MANAGE("categories:manage")`, `PRODUCTS_READ("products:read")`, `PRODUCTS_MODERATE("products:moderate")`, `INVENTORY_READ("inventory:read")`, `ORDERS_READ("orders:read")`, `ORDERS_MANAGE("orders:manage")`, `PAYMENTS_READ("payments:read")` | `role_permissions.permission`, JWT `permissions` claim, gateway rules in `shopmcp.gateway.access` (e.g. gateway rule `users-read`) | Every service keeps an identical copy in its own `security` package; user-service's copy is the catalog it validates against. Each constant carries `value`, `resource`, `action`, `description`. `Permission.fromValue(String)` returns `Optional.empty()` for unknown strings; user-service turns that into `400 INVALID_PERMISSION` |
+| `Permission` | `USERS_READ("users:read")`, `USERS_MANAGE("users:manage")`, `VENDORS_READ("vendors:read")`, `VENDORS_MANAGE("vendors:manage")`, `CATEGORIES_MANAGE("categories:manage")`, `PRODUCTS_READ("products:read")`, `PRODUCTS_MODERATE("products:moderate")`, `INVENTORY_READ("inventory:read")`, `ORDERS_READ("orders:read")`, `ORDERS_MANAGE("orders:manage")`, `PAYMENTS_READ("payments:read")`, `REVIEWS_MODERATE("reviews:moderate")`, `COUPONS_MANAGE("coupons:manage")`, `SUPPORT_MANAGE("support:manage")`, `PAYOUTS_READ("payouts:read")`, `PAYOUTS_MANAGE("payouts:manage")` | `role_permissions.permission`, JWT `permissions` claim, gateway rules in `shopmcp.gateway.access` (e.g. gateway rule `users-read`) | Every service keeps an identical copy in its own `security` package; user-service's copy is the catalog it validates against. Each constant carries `value`, `resource`, `action`, `description`. `Permission.fromValue(String)` returns `Optional.empty()` for unknown strings; user-service turns that into `400 INVALID_PERMISSION` |
 | `RoleAuditAction` | `ROLE_CREATED`, `ROLE_UPDATED`, `ROLE_DELETED`, `ROLE_GRANTED`, `ROLE_REVOKED` | `role_audit_events.action` | |
 | `RoleType` | `SYSTEM`, `CUSTOM` | `GET /api/roles?type=` filter and `RoleResponse.type` | Not persisted: derived from `roles.is_system` (`TRUE` → `SYSTEM`) |
 | `UserStatus` | `ACTIVE`, `DISABLED` | `users.status` | Shared enum, owned here |
@@ -768,7 +768,7 @@ Resulting effective permissions (what `PermissionResolver` puts in each user's J
 
 | User | `roles` claim | `permissions` claim |
 |---|---|---|
-| Priya (admin) | `["USER", "ADMIN"]` | all 11 catalog values (implicit, from `Permission.values()`) |
+| Priya (admin) | `["USER", "ADMIN"]` | all 16 catalog values (implicit, from `Permission.values()`) |
 | Asha | `["USER"]` | `[]` |
 | Ravi | `["USER", "VENDOR"]` | `[]` |
 | Meera | `["USER", "SUPPORT_AGENT"]` | `["orders:read", "payments:read", "users:read"]` |

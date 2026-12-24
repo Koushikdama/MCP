@@ -32,7 +32,9 @@ public final class ProductMapper {
         return new ProductSummaryResponse(product.id(), product.name(), product.slug(), product.brand(),
                 product.price(), product.mrp(), product.currency(), discountPercent(product.price(), product.mrp()),
                 primaryImageUrl(product), categoryRef(product.categoryId(), category),
-                vendorRef(product.vendorId(), vendor), inStock, null, null, null, null, null, null);
+                vendorRef(product.vendorId(), vendor), inStock,
+                product.rating().average(), product.rating().count(),
+                null, null, null, null, null, null);
     }
 
     public static ProductSummaryResponse toFullSummary(Product product, Category category, VendorSummaryDto vendor,
@@ -40,8 +42,10 @@ public final class ProductMapper {
         return new ProductSummaryResponse(product.id(), product.name(), product.slug(), product.brand(),
                 product.price(), product.mrp(), product.currency(), discountPercent(product.price(), product.mrp()),
                 primaryImageUrl(product), categoryRef(product.categoryId(), category),
-                vendorRef(product.vendorId(), vendor), inStock, product.vendorId(), product.sku(),
-                product.status().name(), product.vendorActive(), product.createdAt(), product.updatedAt());
+                vendorRef(product.vendorId(), vendor), inStock,
+                product.rating().average(), product.rating().count(),
+                product.vendorId(), product.sku(), product.status().name(), product.vendorActive(),
+                product.createdAt(), product.updatedAt());
     }
 
     public static ProductDetailResponse toDetail(Product product, Category category,
@@ -52,7 +56,9 @@ public final class ProductMapper {
                 discountPercent(product.price(), product.mrp()), categoryRef(product.categoryId(), category),
                 breadcrumb, vendorRef(product.vendorId(), vendor),
                 product.images().stream().map(ProductImageMapper::toResponse).toList(),
-                attributes(product), availability, product.createdAt(), product.updatedAt(), null, null, null);
+                attributes(product), availability,
+                product.rating().average(), product.rating().count(),
+                product.createdAt(), product.updatedAt(), null, null, null);
     }
 
     public static ProductDetailResponse toFullDetail(Product product, Category category,
@@ -63,8 +69,10 @@ public final class ProductMapper {
                 discountPercent(product.price(), product.mrp()), categoryRef(product.categoryId(), category),
                 breadcrumb, vendorRef(product.vendorId(), vendor),
                 product.images().stream().map(ProductImageMapper::toResponse).toList(),
-                attributes(product), availability, product.createdAt(), product.updatedAt(), product.vendorId(),
-                product.status().name(), product.vendorActive());
+                attributes(product), availability,
+                product.rating().average(), product.rating().count(),
+                product.createdAt(), product.updatedAt(), product.vendorId(), product.status().name(),
+                product.vendorActive());
     }
 
     public static ManagedProductResponse toManaged(Product product, Category category, InventoryDto inventory) {
@@ -73,10 +81,12 @@ public final class ProductMapper {
                 inventory.lowStockThreshold());
         return new ManagedProductResponse(product.id(), product.vendorId(), product.sku(), product.name(),
                 product.slug(), product.description(), product.brand(), product.price(), product.mrp(),
-                product.currency(), product.status().name(), product.vendorActive(),
+                product.currency(), product.status().name(), product.vendorActive(), product.deactivatedByAdmin(),
                 categoryRef(product.categoryId(), category),
                 product.images().stream().map(ProductImageMapper::toResponse).toList(),
-                attributes(product), inventoryInfo, product.version(), product.createdAt(), product.updatedAt());
+                attributes(product), inventoryInfo,
+                product.rating().average(), product.rating().count(),
+                product.version(), product.createdAt(), product.updatedAt());
     }
 
     public static ProductSnapshotResponse toSnapshot(Product product) {

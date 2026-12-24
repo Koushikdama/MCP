@@ -1,13 +1,18 @@
 package com.shopmcp.product.support;
 
 import com.shopmcp.product.client.dto.VendorSummaryDto;
+import com.shopmcp.product.config.ProductProperties;
 import com.shopmcp.product.entity.Category;
 import com.shopmcp.product.entity.Product;
 import com.shopmcp.product.entity.ProductAttribute;
 import com.shopmcp.product.entity.ProductImage;
+import com.shopmcp.product.entity.ProductRating;
 import com.shopmcp.product.entity.ProductStatus;
+import com.shopmcp.product.entity.Review;
+import com.shopmcp.product.entity.ReviewStatus;
 import com.shopmcp.product.security.CurrentUser;
 import java.math.BigDecimal;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Set;
@@ -24,6 +29,9 @@ public final class TestData {
     public static final String WEARABLES = "a4c71e92-3b5d-4f60-8e1a-2c9d7b6f0e13";
     public static final String PRODUCT_ID = "9f1c2d3e-4b5a-4c6d-8e7f-0a1b2c3d4e5f";
 
+    public static final ProductProperties.Wishlist WISHLIST = new ProductProperties.Wishlist(200,
+            Duration.ofHours(24), 2, 2);
+
     private TestData() {
     }
 
@@ -38,7 +46,7 @@ public final class TestData {
 
     public static CurrentUser moderator() {
         return new CurrentUser("33333333-3333-4333-8333-333333333333", "moderator@example.com", "Moderator",
-                Set.of("ADMIN"), Set.of("products:moderate"));
+                Set.of("ADMIN"), Set.of("products:moderate", "reviews:moderate"));
     }
 
     public static VendorSummaryDto vendor(String vendorId, String userId, String status) {
@@ -56,8 +64,13 @@ public final class TestData {
     public static Product product(String id, String vendorId, String categoryId) {
         return new Product(id, vendorId, categoryId, "ACME-EB-141", "boAt Airdopes 141", "boat-airdopes-141-9f1c2d",
                 "TWS earbuds", "boAt", new BigDecimal("1299.00"), new BigDecimal("4490.00"), "INR",
-                ProductStatus.ACTIVE, true, List.of(new ProductAttribute("Color", "Bold Black")), List.of(), 0L,
-                NOW, NOW);
+                ProductStatus.ACTIVE, true, false, List.of(new ProductAttribute("Color", "Bold Black")), List.of(), 0L,
+                NOW, NOW, ProductRating.NONE);
+    }
+
+    public static Review review(String userId, Product product, int rating) {
+        return new Review(Review.idOf(userId, product.id()), product.id(), product.vendorId(), product.name(), userId,
+                "Asha", rating, "Good", "Clear sound", ReviewStatus.VISIBLE, null, NOW, NOW);
     }
 
     public static ProductImage image(String id, boolean primary, int displayOrder) {

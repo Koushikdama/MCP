@@ -696,7 +696,7 @@ There are no sign‑in, refresh or sign‑out request DTOs: public auth lives in
 |---|---|---|---|
 | `name` | `String` | `@NotBlank @Pattern(regexp = ROLE_NAME)` | Trimmed, **not** upper‑cased (lower case → `VALIDATION_FAILED`). Reserved → `RESERVED_ROLE_NAME`; taken → `ROLE_ALREADY_EXISTS` |
 | `description` | `String` | `@Size(max = 255)` | Optional, trimmed; blank → `null` |
-| `permissions` | `List<String>` | `@NotNull` | 1–11 distinct catalog values (R2), checked by `RoleService` → `INVALID_PERMISSION` (empty, duplicate or unknown). Strings, not enums, for the same reason as `role` |
+| `permissions` | `List<String>` | `@NotNull` | 1–16 distinct catalog values (R2), checked by `RoleService` → `INVALID_PERMISSION` (empty, duplicate or unknown). Strings, not enums, for the same reason as `role` |
 
 #### `UpdateRoleRequest` (full replace of the editable fields)
 | Field | Type | Annotations | Notes |

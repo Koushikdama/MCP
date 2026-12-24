@@ -94,4 +94,15 @@ class UserRepositoryEmulatorTest {
                 .verifyComplete();
         StepVerifier.create(repository.countByRole(SystemRole.VENDOR.name())).expectNext(2L).verifyComplete();
     }
+
+    @Test
+    void searchFiltersByCreationTime() {
+        UserQuery inPeriod = new UserQuery(UserStatus.ACTIVE, SystemRole.VENDOR.name(), null, CREATED_AT, true, 0,
+                PAGE_SIZE, Users.CREATED, Users.CREATED.plusSeconds(1));
+        UserQuery later = new UserQuery(null, null, null, CREATED_AT, true, 0, PAGE_SIZE,
+                Users.CREATED.plusSeconds(1), null);
+        StepVerifier.create(repository.search(inPeriod).map(User::id)).expectNext("user-vendor").verifyComplete();
+        StepVerifier.create(repository.count(inPeriod)).expectNext(1L).verifyComplete();
+        StepVerifier.create(repository.count(later)).expectNext(0L).verifyComplete();
+    }
 }

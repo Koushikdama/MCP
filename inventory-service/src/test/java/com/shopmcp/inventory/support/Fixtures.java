@@ -10,6 +10,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.List;
+import java.util.Map;
 
 public final class Fixtures {
 
@@ -40,6 +41,6 @@ public final class Fixtures {
 
     public static StockReservation reservation(ReservationStatus status, ReservationItem... items) {
         return new StockReservation(RESERVATION_ID, ORDER_ID, status, NOW.plusSeconds(900), null, null,
-                List.of(items), NOW.minusSeconds(60), NOW.minusSeconds(60));
+                List.of(items), Map.of(), NOW.minusSeconds(60), NOW.minusSeconds(60));
     }
 }

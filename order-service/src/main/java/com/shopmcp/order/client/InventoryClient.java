@@ -6,10 +6,12 @@ import com.shopmcp.order.client.dto.StockReturnRequest;
 import com.shopmcp.order.client.dto.StockReturnResultDto;
 import com.shopmcp.order.config.ClientProperties;
 import com.shopmcp.order.config.ServiceUrls;
+import com.shopmcp.order.dto.response.StockCountsResponse;
 import com.shopmcp.order.exception.ReservationNotActiveException;
 import com.shopmcp.order.exception.StockReturnRejectedException;
 import com.shopmcp.order.exception.StockUnavailableException;
 import java.time.Duration;
+import java.util.Optional;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.HttpStatusCode;
 import org.springframework.stereotype.Component;
@@ -29,13 +31,15 @@ public class InventoryClient {
     private static final int RESERVE_RETRIES = 1;
     private static final String VALIDATION_FAILED = "VALIDATION_FAILED";
 
+    private static final String SUMMARY_PATH = "/internal/inventory/summary";
+
     private final WebClient webClient;
     private final DownstreamGuard guard;
     private final Duration timeout;
 
     public InventoryClient(InternalWebClientFactory factory, ServiceUrls urls, DownstreamGuard guard,
                            ClientProperties properties) {
-        this.webClient = factory.create(urls.inventoryService());
+        this.webClient = factory.create(urls.inventoryService(), properties.defaultResponseTimeout());
         this.guard = guard;
         this.timeout = properties.defaultTimeout();
     }
@@ -90,6 +94,15 @@ public class InventoryClient {
                         response -> ClientResponses.unavailable(SERVICE, response))
                 .bodyToMono(StockReturnResultDto.class);
         return guard.idempotentWrite(SERVICE, call, timeout);
+    }
+    public Mono<StockCountsResponse> counts(String vendorId) {
+        Mono<StockCountsResponse> call = webClient.get().uri(uri -> uri.path(SUMMARY_PATH)
+                        .queryParamIfPresent("vendorId", Optional.ofNullable(vendorId)).build())
+                .retrieve()
+                .onStatus(ClientResponses::isInternalServerError,
+                        response -> ClientResponses.unavailable(SERVICE, response))
+                .bodyToMono(StockCountsResponse.class);
+        return guard.read(SERVICE, call, timeout);
     }
 
     private static Mono<Void> releaseOutcome(String reservationId, ClientResponse response) {

@@ -28,5 +28,5 @@ public record ProductSearchCriteria(
         BigDecimal maxPrice,
         @Min(0) Integer page,
         @Min(1) @Max(ProductConstraints.PAGE_SIZE_MAX) Integer size,
-        @Pattern(regexp = ProductConstraints.PRODUCT_SORT_PATTERN) String sort) {
+        @Pattern(regexp = ProductConstraints.PRODUCT_SORT_PATTERN) String sort) implements PriceRange {
 }

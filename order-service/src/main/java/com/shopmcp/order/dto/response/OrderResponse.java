@@ -7,7 +7,8 @@ import java.time.Instant;
 import java.util.List;
 
 public record OrderResponse(String id, String orderNumber, String userId, OrderStatus status,
-                            CancellationReason cancellationReason, BigDecimal subtotal, BigDecimal shippingFee,
+                            CancellationReason cancellationReason, BigDecimal subtotal, String couponCode,
+                            BigDecimal discount, BigDecimal shippingFee,
                             BigDecimal totalAmount, String currency, int itemCount, List<OrderItemResponse> items,
                             ShippingAddressResponse shippingAddress, PaymentSummaryResponse payment,
                             String reservationId, String note, Instant expiresAt, Instant confirmedAt,

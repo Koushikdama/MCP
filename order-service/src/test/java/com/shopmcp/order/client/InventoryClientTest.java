@@ -192,7 +192,7 @@ class InventoryClientTest extends WireMockClientTest {
     void rejectedReturnKeepsTheDownstreamCode() {
         SERVER.stubFor(post(urlEqualTo(RETURNS)).willReturn(problem(409, "STOCK_ALREADY_RETURNED")));
 
-        StepVerifier.create(client.returnStock(new StockReturnRequest(ORDER_ID,
+        StepVerifier.create(client.returnStock(new StockReturnRequest(ORDER_ID, null,
                         List.of(new ReservationItemDto(TestData.PRODUCT_A, 1)))))
                 .expectErrorSatisfies(error -> {
                     assertThat(error).isInstanceOf(StockReturnRejectedException.class);
@@ -208,7 +208,7 @@ class InventoryClientTest extends WireMockClientTest {
         SERVER.stubFor(post(urlEqualTo(RETURNS)).willReturn(json("{\"orderId\":\"" + ORDER_ID
                 + "\",\"returnedItems\":1}")));
 
-        StepVerifier.create(client.returnStock(new StockReturnRequest(ORDER_ID,
+        StepVerifier.create(client.returnStock(new StockReturnRequest(ORDER_ID, null,
                         List.of(new ReservationItemDto(TestData.PRODUCT_A, 1)))))
                 .assertNext(result -> assertThat(result.returnedItems()).isEqualTo(1))
                 .verifyComplete();

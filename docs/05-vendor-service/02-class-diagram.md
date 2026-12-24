@@ -502,7 +502,7 @@ All extend `ShopException` (common). `GlobalExceptionHandler` turns them into RF
 | `VendorNotActiveException` | `VENDOR_NOT_ACTIVE` | 403 | `PUT /vendors/me` while not `APPROVED` |
 | `LinkedUserNotFoundException` | `USER_NOT_FOUND` | 404 | user-service returns 404 while granting `VENDOR` on approve |
 | `DownstreamUnavailableException` (common) | `DOWNSTREAM_UNAVAILABLE` | 503 | user-/product-service down, 5xx, or circuit open |
-| `DownstreamTimeoutException` (common) | `DOWNSTREAM_TIMEOUT` | 504 | user-/product-service did not answer within 2 s (after retries) |
+| `DownstreamTimeoutException` (common) | `DOWNSTREAM_TIMEOUT` | 504 | user-/product-service did not answer within 5 s (after retries) |
 | Bean Validation (common) | `VALIDATION_FAILED` | 400 | Invalid request body or parameters |
 
 Framework exceptions mapped by the service:
@@ -536,7 +536,7 @@ public interface VendorRepository extends R2dbcRepository<Vendor, String> {
 
 | Method | Responsibility |
 |---|---|
-| `toPublic(Vendor)` | `VendorDetailResponse` with only the public part. Drops email, phone, GSTIN, status and street lines. Adds the rating placeholder and `memberSince = approvedAt` |
+| `toPublic(Vendor)` | `VendorDetailResponse` with only the public part. Drops email, phone, GSTIN, status and street lines. Adds the stored rating (`0.0` / `0` without reviews) and `memberSince = approvedAt` |
 | `toOwner(Vendor)` | Full owner view, assembles `PickupAddressResponse` from the flat `pickup_*` columns |
 | `toDetail(Vendor, List<VendorStatusHistory>)` | `VendorDetailResponse` with both parts: public fields + owner fields + `approvedBy` + history (pass an empty list for list pages, mapped to `null` so it's omitted) |
 | `toSummary(Vendor)` | Internal summary (`id, userId, storeName, status`) |

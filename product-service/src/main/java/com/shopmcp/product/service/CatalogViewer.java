@@ -17,6 +17,10 @@ public record CatalogViewer(boolean seesEverything, String ownVendorId) {
         return new CatalogViewer(false, vendorId);
     }
 
+    public String hiddenVendorId() {
+        return seesEverything ? null : ownVendorId;
+    }
+
     public CatalogView viewOf(String vendorId) {
         return CatalogView.of(seesEverything || (ownVendorId != null && ownVendorId.equals(vendorId)));
     }

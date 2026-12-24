@@ -483,7 +483,7 @@ Example `detail` texts (never include tokens, UPI ids or keys):
 | Code | `detail` |
 |---|---|
 | `PAYMENT_NOT_FOUND` | `Payment 4a3b2c1d-9e8f-4a7b-8c6d-5e4f3a2b1c0d was not found.` |
-| `REFUND_NOT_ALLOWED` | `Payment 4a3b2c1d-… is FAILED. Only SUCCEEDED payments can be refunded.` / `Refund amount 1000.00 must equal the refundable amount 2647.00 (full refunds only).` / `Payment 4a3b2c1d-… has already been refunded.` |
+| `REFUND_NOT_ALLOWED` | `Payment 4a3b2c1d-… is FAILED. Only SUCCEEDED payments can be refunded.` / `Refund amount 1000.00 exceeds the refundable amount 647.00.` / `Payment 4a3b2c1d-… has already been refunded.` |
 | `INVALID_PAYMENT_DETAILS` | `A valid cardToken is required for CARD payments.` / `A valid upiId is required for UPI payments.` |
 | `IDEMPOTENCY_KEY_REUSED` | `This idempotency key was already used for a different payment request.` |
 

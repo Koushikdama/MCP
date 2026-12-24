@@ -15,6 +15,7 @@ shopmcp:
   services:
     product-service: http://localhost:8083
     inventory-service: http://localhost:8084
+    vendor-service: http://localhost:8082
   cart:
     max-lines: 50
     max-quantity-per-line: 10

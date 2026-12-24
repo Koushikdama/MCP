@@ -60,6 +60,7 @@ public class VendorController {
     @Operation(summary = "List stores",
             description = "Approved vendors sorted by store name; with vendors:read every status, the status "
                     + "filter, sorting and private fields")
+    @SecurityRequirement(name = OpenApiConfig.BEARER_AUTH)
     public Mono<PageResponse<VendorDetailResponse>> list(
             @RequestParam(required = false) Integer page,
             @RequestParam(required = false) Integer size,
@@ -77,6 +78,7 @@ public class VendorController {
     @Operation(summary = "Store page",
             description = "Unknown or non-approved vendors return 404; with vendors:read any status, private "
                     + "fields and the status history")
+    @SecurityRequirement(name = OpenApiConfig.BEARER_AUTH)
     public Mono<VendorDetailResponse> getById(
             @PathVariable @Pattern(regexp = ValidationPatterns.UUID, message = ValidationPatterns.UUID_MESSAGE)
             String vendorId) {

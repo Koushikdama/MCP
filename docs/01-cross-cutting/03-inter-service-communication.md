@@ -19,6 +19,9 @@ flowchart LR
     PS --> IS
     IS --> VS
     IS --> NS
+    IS --> PS
+    PS --> OS
+    PS --> NS
     VS --> US
     VS --> PS
     VS --> NS
@@ -79,7 +82,7 @@ public class ProductClient {
 | Rule | Value |
 |---|---|
 | Connect timeout | 1 s |
-| Default call timeout | 2 s (`payment-service` 5 s; GitHub 10 s) |
+| Default call timeout | 2 s (`payment-service` 5 s; calls from vendor-service and order-service 5 s; stock record creation by product-service 5 s; GitHub 10 s) |
 | Retries | **Only idempotent calls** (GET, batch reads, availability) and calls idempotent by key (reservation by orderId, payment by idempotencyKey). Max 2, exponential backoff from 200 ms, only on connect errors, timeouts or 503 |
 | Never retry | 4xx responses; non‑idempotent writes without a key |
 | Circuit breaker | One per downstream (`product`, `inventory`, …): 50 % failure rate over 20 calls → open 30 s |
@@ -125,12 +128,13 @@ These are the **only** internal endpoints. Field names are binding. Client DTOs 
 
 `AuthUserDto`, the `user` of the sessions response: `{ "id", "email", "firstName", "lastName", "roles": [...], "permissions": [...] }` (effective permissions).
 
-**Gateway auth calls.** `UserAuthClient` uses a 1 s connect timeout and `shopmcp.gateway.firebase-auth.timeout` (5 s) response timeout, no retries (none of the four is safe to repeat blindly: an account create could double, a session call records a login, a federated session may create an account). Error mapping: a ProblemDetail with a `code` is passed through to the client with its status, `title`, `detail` and `errors[]`; `USER_NOT_FOUND` from `/sessions` becomes `INVALID_CREDENTIALS` (sign‑in) or `INVALID_REFRESH_TOKEN` (refresh); `401` or `5xx` → `503 DOWNSTREAM_UNAVAILABLE`; connect error → `503`; timeout → `504 DOWNSTREAM_TIMEOUT`. When `claimsChanged` is `true` the gateway refreshes the ID token once at Firebase before answering. Full contract: [user-service 03 §29–32](../04-user-service/03-api-endpoints.md#29-create-an-account).
+**Gateway auth calls.** `UserAuthClient` uses a 1 s connect timeout and `shopmcp.gateway.firebase-auth.timeout` (15 s) response timeout, no retries (none of the four is safe to repeat blindly: an account create could double, a session call records a login, a federated session may create an account). Error mapping: a ProblemDetail with a `code` is passed through to the client with its status, `title`, `detail` and `errors[]`; `USER_NOT_FOUND` from `/sessions` becomes `INVALID_CREDENTIALS` (sign‑in) or `INVALID_REFRESH_TOKEN` (refresh); `401` or `5xx` → `503 DOWNSTREAM_UNAVAILABLE`; connect error → `503`; timeout → `504 DOWNSTREAM_TIMEOUT`. When `claimsChanged` is `true` the gateway refreshes the ID token once at Firebase before answering. Full contract: [user-service 03 §29–32](../04-user-service/03-api-endpoints.md#29-create-an-account).
 
 ### 5.2 vendor-service
 | Method & path | Request | Response | Errors | Called by |
 |---|---|---|---|---|
 | `GET /internal/vendors/by-user/{userId}` | — | `VendorSummaryDto` | 404 `VENDOR_NOT_FOUND` | product, inventory, order (vendor endpoints) |
+| `PUT /internal/vendors/{vendorId}/rating` | `{ "ratingAverage", "ratingCount" }` | 204 | 404 `VENDOR_NOT_FOUND` | product |
 | `POST /internal/vendors/batch` | `{ "vendorIds": ["uuid", …] }` (max 100) | `VendorSummaryDto[]` (unknown ids omitted) | — | notification, product (store names) |
 
 ```json
@@ -142,6 +146,7 @@ These are the **only** internal endpoints. Field names are binding. Client DTOs 
 | Method & path | Request | Response | Errors | Called by |
 |---|---|---|---|---|
 | `POST /internal/products/batch` | `{ "productIds": ["uuid", …] }` (max 100) | `ProductSnapshotDto[]` (unknown ids omitted) | — | cart, order |
+| `POST /internal/products/{productId}/back-in-stock` | — | 202 (customers are alerted in the background) | — | inventory |
 | `PATCH /internal/products/by-vendor/{vendorId}/visibility` | `{ "vendorActive": false }` | `{ "updatedCount": 12 }` | — | vendor |
 
 ```json
@@ -160,7 +165,7 @@ These are the **only** internal endpoints. Field names are binding. Client DTOs 
 | `POST /internal/inventory/reservations` | `{ "orderId", "items": [{ "productId", "quantity" }], "ttlMinutes": 15 }` | 201 `ReservationDto` (200 with the existing one if `orderId` was already reserved) | 409 `INSUFFICIENT_STOCK` + `unavailableItems` | order |
 | `POST /internal/inventory/reservations/{reservationId}/commit` | — | `ReservationDto` (idempotent) | 404 `RESERVATION_NOT_FOUND`, 409 `RESERVATION_NOT_ACTIVE` | order |
 | `POST /internal/inventory/reservations/{reservationId}/release` | — | `ReservationDto` (idempotent if RELEASED/EXPIRED) | 404 `RESERVATION_NOT_FOUND`, **409 `RESERVATION_NOT_ACTIVE` if already COMMITTED** (payment won the race; stock is returned only via `/returns`) | order |
-| `POST /internal/inventory/returns` | `{ "orderId", "items": [{ "productId", "quantity" }] }` | `{ "orderId", "returnedItems": n }` (idempotent per `orderId+productId`; a replay returns the same response) | 404 `RESERVATION_NOT_FOUND`, 409 `RESERVATION_NOT_ACTIVE` (reservation not COMMITTED), 400 `VALIDATION_FAILED` (line not in reservation / qty > reserved) | order (cancel after confirm) |
+| `POST /internal/inventory/returns` | `{ "orderId", "returnId" (optional, for customer returns; idempotent per return), "items": [{ "productId", "quantity" }] }` | `{ "orderId", "returnedItems": n }` (idempotent per `orderId+productId`; a replay returns the same response) | 404 `RESERVATION_NOT_FOUND`, 409 `RESERVATION_NOT_ACTIVE` (reservation not COMMITTED), 400 `VALIDATION_FAILED` (line not in reservation / qty > reserved) | order (cancel after confirm) |
 
 ```json
 // InventoryDto
@@ -190,7 +195,7 @@ These are the **only** internal endpoints. Field names are binding. Client DTOs 
 | Method & path | Request | Response | Called by |
 |---|---|---|---|
 | `POST /internal/payments` | `{ "orderId", "userId", "amount": 2647.00, "currency": "INR", "method": "CARD", "cardToken": "tok_visa", "upiId": null, "idempotencyKey": "uuid" }` | 201 `PaymentDto`. **A decline is not an HTTP error**: it returns 201 with `status: FAILED`. Same `idempotencyKey` → 200 with the original payment | order |
-| `POST /internal/payments/{paymentId}/refunds` | `{ "amount", "reason", "idempotencyKey" }` | `PaymentDto` (`status: REFUNDED`); 409 `REFUND_NOT_ALLOWED` | order |
+| `POST /internal/payments/{paymentId}/refunds` | `{ "amount", "reason", "idempotencyKey" }` | `PaymentDto` (partial refunds allowed; `status` stays `SUCCEEDED` until everything is refunded, then `REFUNDED`); 409 `REFUND_NOT_ALLOWED` | order |
 
 ```json
 // PaymentDto
@@ -199,10 +204,15 @@ These are the **only** internal endpoints. Field names are binding. Client DTOs 
   "providerReference": "MOCK-8F3K2L", "createdAt": "2026-10-14T10:16:02Z" }
 ```
 
+### 5.6a order-service
+| Method & path | Request | Response | Called by |
+|---|---|---|---|
+| `GET /internal/orders/deliveries?userId=&productId=` | — | `{ "delivered": true, "deliveredAt": "2026-10-14T11:02:40Z" }` | product (may this customer review the product?) |
+
 ### 5.7 notification-service
 | Method & path | Request | Response | Called by |
 |---|---|---|---|
-| `POST /internal/notifications` | `NotificationRequestDto` | **202** `{ "accepted": 1 }` | user, vendor, inventory, order |
+| `POST /internal/notifications` | `NotificationRequestDto` | **202** `{ "accepted": 1 }` | user, vendor, product, inventory, order |
 
 ```json
 // NotificationRequestDto
@@ -218,7 +228,7 @@ Notification-service resolves `VENDOR → userId` via vendor-service and `ADMINS
 
 ### 5.8 api-gateway external calls (Firebase REST, Google)
 
-Not internal endpoints, but part of the gateway's auth chain. All use a 1 s connect timeout and no retries. Firebase calls send `?key=<shopmcp.gateway.firebase-auth.api-key>` and time out after `shopmcp.gateway.firebase-auth.timeout` (5 s); Google calls time out after `shopmcp.gateway.google.timeout` (5 s).
+Not internal endpoints, but part of the gateway's auth chain. All use a 1 s connect timeout and no retries. Firebase calls send `?key=<shopmcp.gateway.firebase-auth.api-key>` and time out after `shopmcp.gateway.firebase-auth.timeout` (15 s); Google calls time out after `shopmcp.gateway.google.timeout` (5 s).
 
 | Call | Client | Used by | Purpose |
 |---|---|---|---|

@@ -601,3 +601,45 @@ sequenceDiagram
 **Notes**
 - Both branches share `UpdateProductStatusRequest` (`status` required, `reason` ≤ 500 and logged only) and return `ManagedProductResponse`.
 - A caller holding both permissions gets the moderation rules.
+
+## 12. Review a product
+
+```mermaid
+sequenceDiagram
+    participant C as Customer (via gateway)
+    participant P as product-service
+    participant O as order-service
+    participant F as Firestore
+    participant V as vendor-service
+    participant N as notification-service
+    C->>P: POST /api/products/{id}/reviews
+    P->>O: GET /internal/orders/deliveries
+    alt not delivered
+        P-->>C: 403 REVIEW_NOT_ALLOWED
+    else delivered
+        P->>F: transaction: create review, add rating to product
+        P-->>C: 201
+        P-)F: sum and count of the store's visible reviews
+        P-)V: PUT /internal/vendors/{id}/rating
+        P-)N: REVIEW_RECEIVED to the vendor
+    end
+```
+
+## 13. Back in stock
+
+```mermaid
+sequenceDiagram
+    participant I as inventory-service
+    participant P as product-service
+    participant F as Firestore
+    participant N as notification-service
+    I-)P: POST /internal/products/{id}/back-in-stock
+    P-->>I: 202
+    loop pages of 100 wishlist items, 4 at a time
+        P->>F: transaction: claim lastNotifiedAt (skip if within 24 h)
+        P->>N: BACK_IN_STOCK to the customer
+        opt sending failed
+            P->>F: release the claim
+        end
+    end
+```

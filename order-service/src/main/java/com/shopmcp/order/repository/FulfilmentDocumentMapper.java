@@ -35,6 +35,7 @@ public class FulfilmentDocumentMapper {
         document.put(OrderFields.IMAGE_URL, fulfilment.imageUrl());
         document.put(OrderFields.UNIT_PRICE_MINOR, minorUnits(fulfilment.unitPrice()));
         document.put(OrderFields.QUANTITY, (long) fulfilment.quantity());
+        document.put(OrderFields.RETURNED_QUANTITY, (long) fulfilment.returnedQuantity());
         document.put(OrderFields.LINE_TOTAL_MINOR, minorUnits(fulfilment.lineTotal()));
         document.put(OrderFields.CURRENCY, fulfilment.currency());
         document.put(OrderFields.STATUS, name(fulfilment.status()));
@@ -60,6 +61,7 @@ public class FulfilmentDocumentMapper {
                 string(data, OrderFields.PRODUCT_ID), string(data, OrderFields.SKU),
                 string(data, OrderFields.PRODUCT_NAME), string(data, OrderFields.IMAGE_URL),
                 money(data, OrderFields.UNIT_PRICE_MINOR), integer(data, OrderFields.QUANTITY),
+                integer(data, OrderFields.RETURNED_QUANTITY),
                 money(data, OrderFields.LINE_TOTAL_MINOR), string(data, OrderFields.CURRENCY),
                 enumValue(data, OrderFields.STATUS, FulfilmentStatus.class), string(data, OrderFields.CARRIER),
                 string(data, OrderFields.TRACKING_NUMBER), instant(data, OrderFields.SHIPPED_AT),

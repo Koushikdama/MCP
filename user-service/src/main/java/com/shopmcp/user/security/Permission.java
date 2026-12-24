@@ -19,7 +19,12 @@ public enum Permission {
     INVENTORY_READ("inventory:read", "View all inventory and stock movements"),
     ORDERS_READ("orders:read", "View all orders"),
     ORDERS_MANAGE("orders:manage", "Mark delivered, cancel any order"),
-    PAYMENTS_READ("payments:read", "View all payments");
+    PAYMENTS_READ("payments:read", "View all payments"),
+    REVIEWS_MODERATE("reviews:moderate", "Hide or show any product review"),
+    COUPONS_MANAGE("coupons:manage", "Create and manage coupons"),
+    SUPPORT_MANAGE("support:manage", "Read, answer and close customer queries"),
+    PAYOUTS_READ("payouts:read", "View vendor balances and payouts"),
+    PAYOUTS_MANAGE("payouts:manage", "Record vendor payouts");
 
     private static final Map<String, Permission> BY_VALUE = Arrays.stream(values())
             .collect(Collectors.toUnmodifiableMap(Permission::value, Function.identity()));

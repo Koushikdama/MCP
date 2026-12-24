@@ -70,7 +70,7 @@ public class RoleAssignmentService {
                                 .switchIfEmpty(Mono.error(() -> new RoleNotFoundException(role)))
                                 .flatMap(found -> apply(tx, user, role, request.action(), actor.userId(),
                                         RoleChangeSource.ADMIN_API))))
-                .flatMap(change -> afterChange(change, role, request.action(), actor.userId()))
+                .flatMap(change -> afterChange(change, role, request.action(), actor.userId(), change.changed()))
                 .flatMap(userManagementService::toDetail);
     }
 
@@ -83,7 +83,7 @@ public class RoleAssignmentService {
         return transactionRunner.run(tx -> loadUser(tx, userId)
                         .flatMap(user -> apply(tx, user, role, request.action(), actor,
                                 RoleChangeSource.INTERNAL_API)))
-                .flatMap(change -> afterChange(change, role, request.action(), actor))
+                .flatMap(change -> afterChange(change, role, request.action(), actor, true))
                 .map(UserMapper::toSummary);
     }
 
@@ -120,7 +120,8 @@ public class RoleAssignmentService {
         return new RoleChange(updated, true);
     }
 
-    private Mono<User> afterChange(RoleChange change, String role, RoleAction action, String actorId) {
+    private Mono<User> afterChange(RoleChange change, String role, RoleAction action, String actorId,
+                                   boolean syncClaims) {
         log.atInfo().setMessage("Role changed")
                 .addKeyValue("actorId", actorId)
                 .addKeyValue("userId", change.user().id())
@@ -128,7 +129,7 @@ public class RoleAssignmentService {
                 .addKeyValue("action", action)
                 .addKeyValue("changed", change.changed())
                 .log();
-        Mono<Void> sync = change.changed() ? claimsSynchronizer.sync(change.user().id()) : Mono.empty();
+        Mono<Void> sync = syncClaims ? claimsSynchronizer.sync(change.user().id()) : Mono.empty();
         return sync.thenReturn(change.user());
     }
 
